@@ -2,7 +2,7 @@
   "name": "piByue",
   "displayName": "pi Agent By js",
   "description": "A first-class VS Code interface powered by the native Pi coding agent SDK.",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "publisher": "jiangsheng666",
   "license": "MIT",
   "repository": {
@@ -21,6 +21,16 @@
     "workspace",
     "ui"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Pi can run commands and use settings from this folder, so it stays off until you trust the folder."
+    },
+    "virtualWorkspaces": {
+      "supported": false,
+      "description": "Pi needs the local file system and a terminal, which virtual workspaces do not provide."
+    }
+  },
   "categories": [
     "AI",
     "Chat"
@@ -45,6 +55,13 @@
           "title": "Pi Agent",
           "icon": "media/pi-icon.svg"
         }
+      ],
+      "activitybar": [
+        {
+          "id": "pi-agent-primary",
+          "title": "Pi Agent",
+          "icon": "media/pi-icon.svg"
+        }
       ]
     },
     "views": {
@@ -52,14 +69,28 @@
         {
           "type": "webview",
           "id": "pi-agent.chat",
-          "name": "Pi Agent"
+          "name": "Pi Agent",
+          "when": "config.pi-agent.panelLocation != primary && pi-agent.secondarySidebarUnsupported != true"
+        }
+      ],
+      "pi-agent-primary": [
+        {
+          "type": "webview",
+          "id": "pi-agent.chatPrimary",
+          "name": "Pi Agent",
+          "when": "config.pi-agent.panelLocation == primary || pi-agent.secondarySidebarUnsupported == true"
         }
       ]
     },
     "commands": [
       {
+        "command": "pi-agent.blurChat",
+        "title": "Pi: Return to Editor"
+      },
+      {
         "command": "pi-agent.newChat",
-        "title": "Pi: New Chat"
+        "title": "Pi: New Chat",
+        "icon": "$(add)"
       },
       {
         "command": "pi-agent.abort",
@@ -79,11 +110,43 @@
       },
       {
         "command": "pi-agent.focusChat",
-        "title": "Pi: Focus Chat"
+        "title": "Pi: Focus Chat",
+        "icon": {
+          "light": "media/pi-icon.svg",
+          "dark": "media/pi-icon.svg"
+        }
+      },
+      {
+        "command": "pi-agent.toggleFocusView",
+        "title": "Pi: Toggle Focus View",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "pi-agent.openSessions",
+        "title": "Pi: Sessions",
+        "icon": "$(history)"
+      },
+      {
+        "command": "pi-agent.openInTab",
+        "title": "Pi: Open in Editor Tab",
+        "icon": "$(link-external)"
       },
       {
         "command": "pi-agent.openSettings",
-        "title": "Pi: Open Settings"
+        "title": "Pi: Open Settings",
+        "icon": "$(gear)"
+      },
+      {
+        "command": "pi-agent.switchTab",
+        "title": "Pi: Switch to Session (by position or direction)"
+      },
+      {
+        "command": "pi-agent.cycleThinking",
+        "title": "Pi: Change Thinking Level (by direction)"
+      },
+      {
+        "command": "pi-agent.openCommandMenu",
+        "title": "Pi: Open Command Menu"
       },
       {
         "command": "pi-agent.sendToPi",
@@ -92,6 +155,28 @@
       {
         "command": "pi-agent.sendFilesToPi",
         "title": "Pi: Send File(s) to Pi"
+      },
+      {
+        "command": "pi-agent.addCurrentFile",
+        "title": "Pi: Add Current File to Chat",
+        "icon": "$(file-code)"
+      },
+      {
+        "command": "pi-agent.addTerminalSelection",
+        "title": "Pi: Add Terminal Selection to Chat"
+      },
+      {
+        "command": "pi-agent.addTerminalOutput",
+        "title": "Pi: Add Last Terminal Output to Chat"
+      },
+      {
+        "command": "pi-agent.addScmChange",
+        "title": "Pi: Add File Changes to Chat"
+      },
+      {
+        "command": "pi-agent.fixProblem",
+        "title": "Fix with Pi",
+        "icon": "$(sparkle)"
       },
       {
         "command": "pi-agent.inlineChat",
@@ -119,17 +204,152 @@
       {
         "command": "pi-agent.focusChat",
         "key": "ctrl+shift+l",
-        "mac": "cmd+shift+l"
+        "mac": "cmd+shift+l",
+        "when": "!editorTextFocus && !pi-agent.chatFocused"
+      },
+      {
+        "command": "pi-agent.blurChat",
+        "key": "ctrl+shift+l",
+        "mac": "cmd+shift+l",
+        "when": "pi-agent.chatFocused"
+      },
+      {
+        "command": "pi-agent.newChat",
+        "key": "ctrl+n",
+        "mac": "cmd+n",
+        "when": "pi-agent.chatFocused"
       },
       {
         "command": "pi-agent.newChat",
         "key": "ctrl+shift+n",
-        "mac": "cmd+shift+n"
+        "mac": "cmd+shift+n",
+        "when": "pi-agent.chatFocused"
       },
       {
         "command": "pi-agent.abort",
         "key": "escape",
-        "when": "pi-agent.isStreaming"
+        "when": "pi-agent.isStreaming && pi-agent.chatFocused"
+      },
+      {
+        "command": "pi-agent.switchTab",
+        "key": "ctrl+1",
+        "mac": "cmd+1",
+        "when": "pi-agent.chatFocused",
+        "args": {
+          "index": 0
+        }
+      },
+      {
+        "command": "pi-agent.switchTab",
+        "key": "ctrl+2",
+        "mac": "cmd+2",
+        "when": "pi-agent.chatFocused",
+        "args": {
+          "index": 1
+        }
+      },
+      {
+        "command": "pi-agent.switchTab",
+        "key": "ctrl+3",
+        "mac": "cmd+3",
+        "when": "pi-agent.chatFocused",
+        "args": {
+          "index": 2
+        }
+      },
+      {
+        "command": "pi-agent.switchTab",
+        "key": "ctrl+4",
+        "mac": "cmd+4",
+        "when": "pi-agent.chatFocused",
+        "args": {
+          "index": 3
+        }
+      },
+      {
+        "command": "pi-agent.switchTab",
+        "key": "ctrl+5",
+        "mac": "cmd+5",
+        "when": "pi-agent.chatFocused",
+        "args": {
+          "index": 4
+        }
+      },
+      {
+        "command": "pi-agent.switchTab",
+        "key": "ctrl+6",
+        "mac": "cmd+6",
+        "when": "pi-agent.chatFocused",
+        "args": {
+          "index": 5
+        }
+      },
+      {
+        "command": "pi-agent.switchTab",
+        "key": "ctrl+7",
+        "mac": "cmd+7",
+        "when": "pi-agent.chatFocused",
+        "args": {
+          "index": 6
+        }
+      },
+      {
+        "command": "pi-agent.switchTab",
+        "key": "ctrl+8",
+        "mac": "cmd+8",
+        "when": "pi-agent.chatFocused",
+        "args": {
+          "index": 7
+        }
+      },
+      {
+        "command": "pi-agent.switchTab",
+        "key": "ctrl+9",
+        "mac": "cmd+9",
+        "when": "pi-agent.chatFocused",
+        "args": {
+          "index": 8
+        }
+      },
+      {
+        "command": "pi-agent.switchTab",
+        "key": "ctrl+alt+left",
+        "mac": "cmd+alt+left",
+        "when": "pi-agent.chatFocused",
+        "args": {
+          "delta": -1
+        }
+      },
+      {
+        "command": "pi-agent.switchTab",
+        "key": "ctrl+alt+right",
+        "mac": "cmd+alt+right",
+        "when": "pi-agent.chatFocused",
+        "args": {
+          "delta": 1
+        }
+      },
+      {
+        "command": "pi-agent.cycleThinking",
+        "key": "ctrl+period",
+        "when": "pi-agent.chatFocused",
+        "args": {
+          "delta": 1
+        }
+      },
+      {
+        "command": "pi-agent.cycleThinking",
+        "key": "ctrl+shift+period",
+        "when": "pi-agent.chatFocused",
+        "args": {
+          "delta": -1
+        }
+      },
+      {
+        "command": "pi-agent.openCommandMenu",
+        "key": "ctrl+k",
+        "mac": "cmd+k",
+        "when": "pi-agent.chatFocused"
       },
       {
         "command": "pi-agent.inlineChat",
@@ -159,22 +379,7 @@
       ],
       "editor/context": [
         {
-          "command": "pi-agent.sendToPi",
-          "when": "editorHasSelection",
-          "group": "9_pi-agent"
-        },
-        {
-          "command": "pi-agent.inlineChat",
-          "group": "9_pi-agent"
-        },
-        {
-          "command": "pi-agent.inlineAccept",
-          "when": "pi-agent.inlinePending",
-          "group": "9_pi-agent"
-        },
-        {
-          "command": "pi-agent.inlineDiscard",
-          "when": "pi-agent.inlinePending",
+          "submenu": "pi-agent.editor",
           "group": "9_pi-agent"
         }
       ],
@@ -186,6 +391,10 @@
         }
       ],
       "commandPalette": [
+        {
+          "command": "pi-agent.blurChat",
+          "when": "pi-agent.chatFocused"
+        },
         {
           "command": "pi-agent.sendToPi",
           "when": "editorHasSelection"
@@ -201,6 +410,111 @@
         {
           "command": "pi-agent.generateCommitMessage",
           "when": "gitOpenRepositoryCount != 0"
+        },
+        {
+          "command": "pi-agent.switchTab",
+          "when": "false"
+        },
+        {
+          "command": "pi-agent.cycleThinking",
+          "when": "false"
+        },
+        {
+          "command": "pi-agent.fixProblem",
+          "when": "editorTextFocus"
+        },
+        {
+          "command": "pi-agent.addTerminalSelection",
+          "when": "terminalFocus"
+        },
+        {
+          "command": "pi-agent.addTerminalOutput",
+          "when": "terminalFocus"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "pi-agent.focusChat",
+          "group": "navigation",
+          "when": "webviewPanelType != pi-agent.chat"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "pi-agent.openInTab",
+          "when": "view == pi-agent.chat || view == pi-agent.chatPrimary",
+          "group": "navigation@0"
+        },
+        {
+          "command": "pi-agent.newChat",
+          "when": "view == pi-agent.chat || view == pi-agent.chatPrimary",
+          "group": "navigation@1"
+        },
+        {
+          "command": "pi-agent.openSessions",
+          "when": "view == pi-agent.chat || view == pi-agent.chatPrimary",
+          "group": "navigation@2"
+        },
+        {
+          "command": "pi-agent.toggleFocusView",
+          "when": "view == pi-agent.chat || view == pi-agent.chatPrimary",
+          "group": "navigation@3"
+        },
+        {
+          "command": "pi-agent.openSettings",
+          "when": "view == pi-agent.chat || view == pi-agent.chatPrimary",
+          "group": "navigation@4"
+        }
+      ],
+      "pi-agent.editor": [
+        {
+          "command": "pi-agent.sendToPi",
+          "when": "editorHasSelection",
+          "group": "1_context@1"
+        },
+        {
+          "command": "pi-agent.addCurrentFile",
+          "when": "resourceScheme == file",
+          "group": "1_context@2"
+        },
+        {
+          "command": "pi-agent.inlineChat",
+          "when": "editorTextFocus && !editorReadonly",
+          "group": "2_edit@1"
+        },
+        {
+          "command": "pi-agent.fixProblem",
+          "when": "editorTextFocus",
+          "group": "2_edit@0"
+        },
+        {
+          "command": "pi-agent.inlineAccept",
+          "when": "pi-agent.inlinePending",
+          "group": "2_edit@2"
+        },
+        {
+          "command": "pi-agent.inlineDiscard",
+          "when": "pi-agent.inlinePending",
+          "group": "2_edit@3"
+        }
+      ],
+      "terminal/context": [
+        {
+          "command": "pi-agent.addTerminalSelection",
+          "when": "terminalFocus && terminalTextSelected",
+          "group": "9_pi-agent@1"
+        },
+        {
+          "command": "pi-agent.addTerminalOutput",
+          "when": "terminalFocus",
+          "group": "9_pi-agent@2"
+        }
+      ],
+      "scm/resourceState/context": [
+        {
+          "command": "pi-agent.addScmChange",
+          "when": "scmProvider == git",
+          "group": "9_pi-agent"
         }
       ]
     },
@@ -225,7 +539,9 @@
             "minimal",
             "low",
             "medium",
-            "high"
+            "high",
+            "xhigh",
+            "max"
           ],
           "description": "Default thinking level for Pi agent responses"
         },
@@ -270,6 +586,20 @@
           "default": "",
           "description": "Custom path for session storage. Leave empty to use the default workspace .pi/ directory."
         },
+        "pi-agent.panelLocation": {
+          "type": "string",
+          "enum": [
+            "secondary",
+            "primary"
+          ],
+          "default": "secondary",
+          "enumDescriptions": [
+            "Secondary Side Bar (right): keep the file Explorer visible beside Pi. On VS Code versions that cannot host extension views there, the Activity Bar is used.",
+            "Activity Bar (left): a Pi icon in the main side bar."
+          ],
+          "description": "Where the Pi panel lives. Switch any time; the view moves without a reload.",
+          "scope": "window"
+        },
         "pi-agent.contextUsageWarningThreshold": {
           "type": "number",
           "default": 80,
@@ -283,6 +613,34 @@
           "minimum": 9,
           "maximum": 26,
           "description": "Font size (px) for the Pi panel. The whole type scale (labels, code blocks, metadata) scales relative to this base. Requires reloading the panel to take effect."
+        },
+        "pi-agent.sendKey": {
+          "type": "string",
+          "enum": [
+            "enter",
+            "modEnter",
+            "smart"
+          ],
+          "default": "enter",
+          "enumDescriptions": [
+            "Enter sends; Shift+Enter adds a new line.",
+            "Ctrl/Cmd+Enter sends; Enter adds a new line.",
+            "Enter sends a one-line prompt; once the draft has several lines, Ctrl/Cmd+Enter sends."
+          ],
+          "description": "Which key sends a prompt from the Pi composer."
+        },
+        "pi-agent.followUpDelivery": {
+          "type": "string",
+          "enum": [
+            "steer",
+            "queue"
+          ],
+          "default": "steer",
+          "enumDescriptions": [
+            "Enter steers the run in flight (lands after the current tool batch).",
+            "Enter queues the message for after the run finishes."
+          ],
+          "description": "What Enter does while Pi is still working. Ctrl/Cmd+Enter picks the other one for that single message."
         },
         "pi-agent.skin": {
           "type": "string",
@@ -361,7 +719,75 @@
           "description": "Where session /share uploads go. Applied to Pi's own sessionShareDestination setting for sessions created after the change (Pi 1.3.0+ only)."
         }
       }
-    }
+    },
+    "walkthroughs": [
+      {
+        "id": "pi-agent.gettingStarted",
+        "title": "%pi.walkthrough.title%",
+        "description": "%pi.walkthrough.description%",
+        "steps": [
+          {
+            "id": "open",
+            "title": "%pi.walkthrough.step.open.title%",
+            "description": "%pi.walkthrough.step.open.description%",
+            "media": {
+              "svg": "media/walkthrough/open.svg",
+              "altText": "%pi.walkthrough.step.open.alt%"
+            },
+            "completionEvents": [
+              "onCommand:pi-agent.focusChat",
+              "onView:pi-agent.chat",
+              "onView:pi-agent.chatPrimary"
+            ]
+          },
+          {
+            "id": "model",
+            "title": "%pi.walkthrough.step.model.title%",
+            "description": "%pi.walkthrough.step.model.description%",
+            "media": {
+              "svg": "media/walkthrough/model.svg",
+              "altText": "%pi.walkthrough.step.model.alt%"
+            },
+            "completionEvents": [
+              "onCommand:pi-agent.selectModel",
+              "onSettingChanged:pi-agent.defaultModel"
+            ]
+          },
+          {
+            "id": "context",
+            "title": "%pi.walkthrough.step.context.title%",
+            "description": "%pi.walkthrough.step.context.description%",
+            "media": {
+              "svg": "media/walkthrough/context.svg",
+              "altText": "%pi.walkthrough.step.context.alt%"
+            },
+            "completionEvents": [
+              "onCommand:pi-agent.sendToPi",
+              "onCommand:pi-agent.sendFilesToPi"
+            ]
+          },
+          {
+            "id": "control",
+            "title": "%pi.walkthrough.step.control.title%",
+            "description": "%pi.walkthrough.step.control.description%",
+            "media": {
+              "svg": "media/walkthrough/control.svg",
+              "altText": "%pi.walkthrough.step.control.alt%"
+            },
+            "completionEvents": [
+              "onSettingChanged:pi-agent.autoApproveTools"
+            ]
+          }
+        ]
+      }
+    ],
+    "submenus": [
+      {
+        "id": "pi-agent.editor",
+        "label": "Pi",
+        "icon": "media/pi-icon.svg"
+      }
+    ]
   },
   "scripts": {
     "vscode:prepublish": "npm run compile",
@@ -377,7 +803,7 @@
     "test:all": "npm run test:unit && npm run test:integration"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "^1.4.0",
+    "@earendil-works/pi-coding-agent": "^1.7.0",
     "@vscode/codicons": "^0.0.46-24",
     "highlight.js": "^11.12.0",
     "katex": "^0.19.1",

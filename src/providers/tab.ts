@@ -1,4 +1,5 @@
 import { PiSessionManager } from '../pi/session';
+import { isMissingSessionCwdError, formatMissingSessionCwdMessage, missingSessionCwdOptions, type SessionCwdIssue } from '../pi/session-cwd';
 import { ensureConfigDiscovered, refreshPiConfig } from '../pi/config';
 import { ApprovalMemory, type GlobalRuleStore } from '../pi/approval-memory';
 import type {
@@ -14,7 +15,7 @@ import type {
     TabInfo,
 } from '../shared/protocol';
 import { DiffManager } from './diff';
-import { CheckpointManager } from './checkpoint';
+import { CheckpointManager, splitSuspendedByTurn } from './checkpoint';
 import { decideCompactionPrompt, type CompactionStage } from '../shared/compaction';
 import { preparePromptImages, type ImagePayload } from '../shared/image-input';
 import { buildAttachContext, type AttachFileEntry } from '../shared/attach';
@@ -94,6 +95,9 @@ export interface UIAdapter {
     writeClipboard(text: string): Promise<void>;
     chooseDroppedPaths?(kinds: ('file' | 'directory' | 'unknown')[]): Promise<string[]>;
     pickAttachments?(): Promise<string[]>;
+    /** Modal single-choice prompt (the Pi 1.5.2 missing-cwd Continue / Fork /
+     *  Cancel). Resolves the chosen value, or undefined when dismissed. */
+    chooseOption?<T extends string>(message: string, options: Array<{ label: string; value: T | undefined }>): Promise<T | undefined>;
 }
 
 /** Agent lifecycle capabilities: apply flow, compaction, export, notify. */
@@ -341,19 +345,111 @@ export class TabManager {
         tab: Tab & { suspendedMessages: any[]; messagesDirty: boolean },
         messageIndex: number,
     ): Promise<void> {
+        // Stepping further back from an existing rollback keeps the tail that
+        // was already cut (turns after the previous point) so stepping forward
+        // can walk through it again; the newly cut turns go in front of it.
+        const alreadyRolledBack = tab.checkpointManager.rollbackPoint !== null;
         const restored = await tab.checkpointManager.restoreCheckpoint(messageIndex);
         tab.diffManager.suspendChangesAfter(messageIndex);
         tab.messagesDirty = true;
 
         const { suspended } = tab.session.rollbackTo(messageIndex);
         if (suspended.length > 0) {
-            tab.suspendedMessages = suspended;
+            tab.suspendedMessages = alreadyRolledBack ? [...suspended, ...tab.suspendedMessages] : suspended;
         }
 
         if (restored.length > 0) {
             this._adapters.ui.showMessage(t('checkpoint.restored', { n: restored.length }));
         }
         this._emitStateChange();
+    }
+
+    /** Re-apply suspended turns after a rollback. Without `target` the whole
+     *  suspended tail returns (Redo); with it only turns ≤ `target`, so the
+     *  conversation, the diff list and the files advance together one
+     *  checkpoint at a time. Returns the files written back. */
+    private async _redoCheckpointOnTab(
+        tab: Tab & { suspendedMessages: any[]; messagesDirty: boolean },
+        target?: number,
+    ): Promise<string[]> {
+        const previousPoint = tab.checkpointManager.rollbackPoint;
+        if (previousPoint === null) return [];
+        const { turns } = this._checkpointTimeline(tab);
+        const redone = await tab.checkpointManager.redoCheckpoint(target);
+        tab.diffManager.redoChanges(target);
+
+        // The suspended tail starts at user turn previousPoint + 1, one chunk
+        // per user message; turns up to `target` go back on the store. The
+        // head (last checkpoint) also carries any trailing turns that edited
+        // no file and therefore have no checkpoint of their own.
+        const chunks = splitSuspendedByTurn(tab.suspendedMessages);
+        const atHead = target === undefined || turns.filter((idx) => idx <= target).length >= turns.length;
+        const take = atHead ? chunks.length : Math.max(0, target! - previousPoint);
+        const reattached = chunks.slice(0, take).flat();
+        tab.suspendedMessages = chunks.slice(take).flat();
+        if (reattached.length > 0) {
+            const current = tab.session.getMessages();
+            tab.session.setMessages([...current, ...reattached]);
+        }
+        tab.messagesDirty = true;
+        return redone;
+    }
+
+    /** Every checkpointed turn (applied and suspended) with how many of them
+     *  are currently applied — the ◀ ▶ timeline. */
+    private _checkpointTimeline(tab: { checkpointManager: CheckpointManager }): { turns: number[]; position: number } {
+        const turns = [...new Set([
+            ...tab.checkpointManager.getCheckpointTurns(),
+            ...tab.checkpointManager.getSuspendedTurns(),
+        ])].sort((a, b) => a - b);
+        const point = tab.checkpointManager.rollbackPoint;
+        const position = point === null ? turns.length : turns.filter((idx) => idx <= point).length;
+        return { turns, position };
+    }
+
+    /** User-turn index the ◀ / ▶ control moves to, or undefined at either end. */
+    private _checkpointStepTarget(tab: { checkpointManager: CheckpointManager }, direction: 'prev' | 'next'): number | undefined {
+        const { turns, position } = this._checkpointTimeline(tab);
+        if (turns.length === 0) return undefined;
+        if (direction === 'prev') {
+            if (position <= 0) return undefined;
+            // "Before the first checkpoint" is expressed as "after turn turns[0] - 1".
+            return position >= 2 ? turns[position - 2] : turns[0] - 1;
+        }
+        if (position >= turns.length) return undefined;
+        return turns[position];
+    }
+
+    /** `loadSession` with Pi 1.5.2's missing-cwd recovery: when the session's
+     *  stored folder is gone, offer Continue (current cwd, once) / Fork (new
+     *  session in the current cwd) / Cancel like the CLI. Resolves the path the
+     *  tab ended up on, `false` when the load failed, undefined when the user
+     *  or a lifecycle hook cancelled (already reported). */
+    private async _loadSessionRecoveringCwd(tab: TabState, sessionPath: string): Promise<string | false | undefined> {
+        const currentPath = () => tab.session.getCurrentSessionPath() ?? sessionPath;
+        let issue: SessionCwdIssue | undefined;
+        try {
+            if (await tab.session.loadSession(sessionPath) === false) return false;
+            return currentPath();
+        } catch (error) {
+            if (!isMissingSessionCwdError(error)) throw error;
+            issue = error.issue;
+        }
+        const cwd = tab.session.getCwd();
+        const choice = this._adapters.ui.chooseOption
+            ? await this._adapters.ui.chooseOption(formatMissingSessionCwdMessage({ ...issue, fallbackCwd: cwd }), missingSessionCwdOptions())
+            : undefined;
+        if (choice === undefined) {
+            this._adapters.ui.showMessage(t('sessions.missingCwd.cancelled'));
+            return undefined;
+        }
+        if (await tab.session.loadSession(sessionPath, { cwdOverride: cwd }) === false) return false;
+        if (choice === 'continue') return currentPath();
+        // Fork at the leaf: new session ID in the current cwd, original untouched.
+        if (await tab.session.forkCurrent()) {
+            this._adapters.ui.showMessage(t('sessions.missingCwd.forked', { cwd }));
+        }
+        return currentPath();
     }
 
     get isStreaming(): boolean {
@@ -369,11 +465,15 @@ export class TabManager {
     getProgramStatus(): ProgramStatus {
         const tab = this._tabs.get(this._activeTabId);
         if (!tab) return 'idle';
-        const ui = tab.session.extensionUi.state;
+        return this._tabProgramStatus(tab);
+    }
+
+    private _tabProgramStatus(tab: TabState): ProgramStatus {
+        const ui = tab.session.extensionUi?.state;
         return deriveProgramStatus({
             isStreaming: tab.isStreaming,
             compactionInFlight: tab.compactionInFlight,
-            waitingForUser: !!ui.dialog || !!ui.custom || tab.pendingApprovals.size > 0,
+            waitingForUser: !!ui?.dialog || !!ui?.custom || tab.pendingApprovals.size > 0 || tab.compactionPrompt != null,
             runOutcome: tab.runOutcome,
         });
     }
@@ -463,6 +563,8 @@ export class TabManager {
             toolCallId, toolName: pending.toolName, args: pending.args,
         }));
         state.rollbackPoint = tab.checkpointManager.rollbackPoint;
+        const timeline = this._checkpointTimeline(tab);
+        state.checkpointNav = { position: timeline.position, total: timeline.turns.length };
         state.tabs = this._getTabInfos();
         state.activeTabId = this._activeTabId;
         state.streamingText = tab.streamingText;
@@ -494,6 +596,9 @@ export class TabManager {
             isActive: id === this._activeTabId,
             isStreaming: tab.isStreaming,
             hasNotification: tab.hasNotification,
+            // Pi's `blocked` status on a background tab: a dialog, approval or
+            // compaction prompt waits for the user who is looking elsewhere.
+            needsAttention: id !== this._activeTabId && this._tabProgramStatus(tab) === 'blocked',
         }));
     }
 
@@ -1261,22 +1366,25 @@ export class TabManager {
                 tab.name = 'New Agent';
                 this._emitStateChange();
                 break;
-            case 'loadSession':
+            case 'loadSession': {
                 if (!this._canSwitchSession(tab, '/resume')) break;
-                if (await tab.session.loadSession(msg.sessionPath) === false) {
+                const loadedPath = await this._loadSessionRecoveringCwd(tab, msg.sessionPath);
+                if (loadedPath === undefined) break;
+                if (loadedPath === false) {
                     // A silent break here reads as "click did nothing" in the
                     // webview — surface the failure like every other action.
                     this._adapters.ui.showMessage(t('sessions.loadFailed', { path: msg.sessionPath }));
                     break;
                 }
                 if (tab.lock) {
-                    await tab.lock.adopt(msg.sessionPath);
+                    await tab.lock.adopt(loadedPath);
                 }
                 this._resetTabForSessionSwitch(tab, this._countUserTurns(tab));
                 this._updateTabName(tab);
                 this._emitStateChange();
                 if (msg.openTree) this._postSessionTree(tab);
                 break;
+            }
             case 'renameSession': {
                 const clean = (msg.name ?? '').trim();
                 const currentPath = tab.session.getCurrentSessionPath();
@@ -1284,9 +1392,10 @@ export class TabManager {
                 if (targetPath && currentPath !== targetPath) {
                     if (!this._canSwitchSession(tab, '/name')) break;
                     // 方案B：加载目标会话后改名，并停留在该会话
-                    if (await tab.session.loadSession(targetPath) === false) break;
+                    const loaded = await this._loadSessionRecoveringCwd(tab, targetPath);
+                    if (loaded === undefined || loaded === false) break;
                     if (tab.lock) {
-                        await tab.lock.adopt(targetPath);
+                        await tab.lock.adopt(loaded);
                     }
                     this._resetTabForSessionSwitch(tab, this._countUserTurns(tab));
                     tab.session.setSessionName(clean);
@@ -1518,20 +1627,23 @@ export class TabManager {
                 await this._restoreCheckpointOnTab(tab, msg.messageIndex);
                 break;
             case 'redoCheckpoint': {
-                const redone = await tab.checkpointManager.redoCheckpoint();
-                tab.diffManager.redoChanges();
-
-                if (tab.suspendedMessages.length > 0) {
-                    const current = tab.session.getMessages();
-                    tab.session.setMessages([...current, ...tab.suspendedMessages]);
-                    tab.suspendedMessages = [];
-                }
-                tab.messagesDirty = true;
-
+                const redone = await this._redoCheckpointOnTab(tab);
                 if (redone.length > 0) {
                     this._adapters.ui.showMessage(t('checkpoint.restored', { n: redone.length }));
                 }
                 this._emitStateChange();
+                break;
+            }
+            case 'stepCheckpoint': {
+                if (!this._canSwitchSession(tab, 'checkpoint')) break;
+                const target = this._checkpointStepTarget(tab, msg.direction);
+                if (target === undefined) break;
+                if (msg.direction === 'prev') {
+                    await this._restoreCheckpointOnTab(tab, target);
+                } else {
+                    await this._redoCheckpointOnTab(tab, target);
+                    this._emitStateChange();
+                }
                 break;
             }
             case 'confirmAction': {

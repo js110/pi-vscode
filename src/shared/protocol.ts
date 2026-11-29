@@ -65,6 +65,12 @@ export interface SettingsData {
     userAvatarUrl?: string;
     /** Where Pi's `/share` uploads go: `auto`, `gist`, or `radius` (Pi 1.3.0+). */
     sessionShareDestination: string;
+    /** `secondary` (Secondary Side Bar) or `primary` (Activity Bar). */
+    panelLocation: string;
+    /** Which key sends a prompt; see `ComposerSendMode`. */
+    sendKey: string;
+    /** Enter while Pi is working: `steer` or `queue`; see `FollowUpDelivery`. */
+    followUpDelivery: string;
 }
 
 export interface ToolCallPendingInfo {
@@ -113,6 +119,9 @@ export interface TabInfo {
     isActive: boolean;
     isStreaming: boolean;
     hasNotification: boolean;
+    /** A dialog, tool approval or compaction prompt waits for the user while
+     *  the tab is in the background (Pi's `blocked` program status). */
+    needsAttention?: boolean;
 }
 
 /** How Pi will deliver a message that was submitted while a run is in flight.
@@ -128,6 +137,14 @@ export interface QueuedMessage {
     images?: ImagePayload[];
 }
 
+/** Checkpoint timeline for the step controls: `position` of `total` turns are
+ *  applied (0 = everything undone, total = head), so ◀ works while position > 0
+ *  and ▶ while position < total. */
+export interface CheckpointNavInfo {
+    position: number;
+    total: number;
+}
+
 export interface SerializedAgentState {
     runOutcome?: 'completed' | 'cancelled' | 'failed';
     extensionUi?: ExtensionUiState;
@@ -139,11 +156,14 @@ export interface SerializedAgentState {
     streamingMessage?: any;
     errorMessage?: string;
     tools: string[];
+    /** Active tools whose server declares them read-only (MCP `readOnlyHint`). */
+    readOnlyTools?: string[];
     sessionId?: string;
     sessionName?: string;
     contextUsage?: ContextUsageInfo;
     fileChanges?: FileChangeInfo[];
     rollbackPoint?: number | null;
+    checkpointNav?: CheckpointNavInfo;
     tabs?: TabInfo[];
     activeTabId?: string;
     streamingText?: string;
@@ -249,7 +269,39 @@ export interface PiConfigSnapshot {
 }
 
 // Webview -> Extension messages
+/** Which key sends a prompt from the composer (`pi-agent.sendKey`). */
+export type ComposerSendMode = 'enter' | 'modEnter' | 'smart';
+
+/** What Enter does while a run is in flight (`pi-agent.followUpDelivery`). The
+ *  modifier key picks the other one for that single message. */
+export type FollowUpDelivery = 'steer' | 'queue';
+
+/** Host-initiated UI actions. The webview owns the DOM, so VS Code chrome
+ *  (view/title menus, keybindings scoped to `pi-agent.chatFocused`, the
+ *  command palette) only names the action and the panel performs it. */
+export type UiCommand = 'focusComposer' | 'sessions' | 'toggleFocusView' | 'switchTab' | 'cycleThinking' | 'slashMenu' | 'insertText';
+
+/** Arguments of the parameterized UI commands (keybindings pass them through
+ *  `args`; see `pi-agent.switchTab` / `pi-agent.cycleThinking`). */
+export interface UiCommandArgs {
+    /** `switchTab`: 0-based position of the tab to activate. */
+    index?: number;
+    /** `switchTab`: relative move (+1 next, −1 previous, wrapping). `cycleThinking`: direction. */
+    delta?: number;
+    /** `insertText`: text to add to the composer at the caret ("Add to chat" entry points). */
+    text?: string;
+}
+
+/** Coarse bucket of `ColorThemeKind`, mirrored onto the webview document so CSS
+ *  can tune values that depend on the theme being light or dark (VS Code's own
+ *  extensions set the same attribute on their webviews). */
+export type ThemeKind = 'dark' | 'light' | 'hc-dark' | 'hc-light';
+
 export type ClientMessage =
+    /** The chat document gained or lost focus. Mirrors the
+     *  `pi-agent.chatFocused` context key so panel-only keybindings never fire
+     *  while an editor has focus. Driven by real focus events only. */
+    | { type: 'chatFocusChanged'; focused: boolean }
     | { type: 'getSessionTree' }
     | { type: 'navigateSessionTree'; entryId: string; summarize: boolean; instructions?: string }
     | { type: 'labelSessionTree'; entryId: string; label: string }
@@ -291,6 +343,7 @@ export type ClientMessage =
     | { type: 'applyHunks'; filePath: string; toolCallId: string; hunkIndices: number[] }
     | { type: 'restoreCheckpoint'; messageIndex: number }
     | { type: 'redoCheckpoint' }
+    | { type: 'stepCheckpoint'; direction: 'prev' | 'next' }
     | { type: 'confirmAction'; action: string; message: string; payload?: any }
     | { type: 'createTab' }
     | { type: 'closeTab'; tabId: string }
@@ -400,6 +453,12 @@ export type ServerMessage =
     | { type: 'compactionResult'; ok: boolean; message?: string; benign?: boolean }
     | { type: 'mentionResults'; requestId: number; files: string[]; symbols: MentionSymbolItem[] }
     | { type: 'dropResolved'; requestId: number; results: DropResolveResult[] }
+    | { type: 'uiCommand'; command: UiCommand; args?: UiCommandArgs }
+    /** The active color theme changed; `kind` is one of dark / light /
+     *  hc-dark / hc-light and lands on `<html data-vscode-theme-kind>`. */
+    | { type: 'themeKindChanged'; kind: ThemeKind }
+    /** Composer key behavior settings changed (also re-sent on the getState handshake). */
+    | { type: 'composerSettingsChanged'; sendKey: ComposerSendMode; followUpDelivery: FollowUpDelivery }
     /** Result of a host-side copyText write; ok=false carries the reason. */
     | { type: 'clipboardResult'; requestId: number; ok: boolean; message?: string }
     | { type: 'error'; message: string };

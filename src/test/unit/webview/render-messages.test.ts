@@ -107,14 +107,34 @@ describe('renderMarkdown', () => {
 });
 
 describe('buildWelcome', () => {
-    it('builds a one-statement welcome panel ("Just do it.")', () => {
+    const starterKinds = (node: HTMLElement): string[] =>
+        Array.from(node.querySelectorAll<HTMLElement>('.w-starter')).map((b) => b.dataset.starter ?? '');
+
+    it('builds a two-line statement with the keyboard hint, and no feature cards', () => {
         const node = buildWelcome();
         expect(node.className).toContain('welcome');
-        expect(node.querySelector('.w-statement .ws-a')?.textContent).toBe('Just');
-        expect(node.querySelector('.w-statement .ws-b')?.textContent).toBe('do it.');
-        // The old feature cards are gone for good.
+        expect(node.querySelector('.w-statement .ws-a')?.textContent).toBe('What are we');
+        expect(node.querySelector('.w-statement .ws-b')?.textContent).toBe('building?');
+        // The old feature cards are gone for good: the starters are live
+        // actions, not descriptions of features.
         expect(node.querySelectorAll('.wi').length).toBe(0);
         expect(node.querySelector('.w-hint')).toBeTruthy();
+    });
+
+    it('offers only the starters whose context exists right now', () => {
+        // No file open, nothing selected: the two workspace-wide starts only.
+        expect(starterKinds(buildWelcome())).toEqual(['findTodos', 'overview']);
+
+        const contextual = buildWelcome({ fileLabel: 'main.ts', hasSelection: true });
+        expect(starterKinds(contextual)).toEqual(['explainFile', 'useSelection', 'findTodos', 'overview']);
+        expect(contextual.querySelector('.w-starter[data-starter="explainFile"] .w-starter-label')?.textContent).toBe('Explain main.ts');
+        // Each starter is a real, named button: reachable and labeled for keyboard and screen readers.
+        for (const btn of contextual.querySelectorAll<HTMLButtonElement>('.w-starter')) {
+            expect(btn.type).toBe('button');
+            expect(btn.title).toBeTruthy();
+            expect(btn.textContent?.trim()).toBeTruthy();
+        }
+        expect(contextual.querySelector('.w-starters')?.getAttribute('aria-label')).toBeTruthy();
     });
 });
 
@@ -399,11 +419,32 @@ describe('buildToolApprovalCard', () => {
         const node = buildToolApprovalCard({ toolCallId: 'tcA', toolName: 'bash', args: { command: 'ls' } });
         expect(node.id).toBe('approval-tcA');
         expect(node.querySelector('.tool-status')?.classList.contains('pending')).toBe(true);
-        expect(node.querySelector('.approval-args')?.textContent).toBe('command: ls');
+        // The command is the decision: shown in full, set apart — not repeated
+        // as a `command: …` args line and not truncated in the header.
+        expect(node.querySelector('.approval-command')?.textContent).toBe('ls');
+        expect(node.querySelector('.approval-args')?.textContent).toBe('');
+        expect(node.querySelector('.tool-name')?.textContent).toBe('Execute command');
         expect(node.querySelector('.approval-btn.approve')?.getAttribute('data-toolcallid')).toBe('tcA');
         expect(node.querySelector('.approval-btn.reject')).not.toBeNull();
         // shell tools must never offer a "remember" action
         expect(node.querySelector('.remember-split')).toBeNull();
+    });
+
+    it('sets a shell command apart and highlights its destructive parts (escaped, never raw HTML)', () => {
+        const node = buildToolApprovalCard({
+            toolCallId: 'tcRm',
+            toolName: 'bash',
+            args: { command: 'echo "<b>hi</b>" && sudo rm -rf ./build', timeout: 30 },
+        });
+        const cmd = node.querySelector('.approval-command')!;
+        expect(cmd.querySelectorAll('mark.cmd-danger').length).toBe(2);
+        expect(cmd.querySelector('mark.cmd-danger')?.textContent).toBe('sudo');
+        expect(cmd.querySelectorAll('mark.cmd-danger')[1].textContent).toBe('rm -rf');
+        // Angle brackets from the command stay text.
+        expect(cmd.querySelector('b')).toBeNull();
+        expect(cmd.textContent).toContain('<b>hi</b>');
+        // The remaining argument (the timeout) still shows as before.
+        expect(node.querySelector('.approval-args')?.textContent).toBe('timeout: 30');
     });
 
     it('offers remember options for non-dangerous tools', () => {
@@ -659,5 +700,60 @@ describe('avatar images', () => {
         const av = nodes[0].querySelector('.u-av') as HTMLElement;
         expect(av.classList.contains('u-av-image')).toBe(false);
         expect(av.textContent?.length).toBeGreaterThan(0);
+    });
+});
+
+describe('read-only tool badge (MCP readOnlyHint)', () => {
+    const messages = [
+        { role: 'user', text: 'hi' },
+        {
+            role: 'assistant',
+            toolCalls: [
+                { id: 'ro1', name: 'mcp__fs__read_file', arguments: { path: 'a' } },
+                { id: 'rw1', name: 'mcp__fs__write_file', arguments: { path: 'b' } },
+            ],
+        },
+        { role: 'toolResult', toolName: 'mcp__fs__read_file', toolCallId: 'ro1', content: 'x' },
+        { role: 'toolResult', toolName: 'mcp__fs__write_file', toolCallId: 'rw1', content: 'y' },
+    ];
+
+    it('badges only the tools the host marked read-only', () => {
+        const tree = buildMessageTree(baseRenderState({ messages, readOnlyTools: new Set(['mcp__fs__read_file']) }));
+        const badges = tree.map((node) => [...node.querySelectorAll('.readonly-badge')]);
+        expect(badges.flat()).toHaveLength(1);
+        expect(badges.flat()[0].textContent).toBe('Read-only');
+        expect(badges.flat()[0].getAttribute('title')).toContain('readOnlyHint');
+
+        const plain = buildMessageTree(baseRenderState({ messages }));
+        expect(plain.every((node) => node.querySelector('.readonly-badge') === null)).toBe(true);
+    });
+
+    it('badges the approval card, where the decision is made', () => {
+        const card = buildToolApprovalCard({ toolCallId: 'ro2', toolName: 'mcp__fs__read_file', args: '{}' }, { readOnly: true });
+        expect(card.querySelector('.tool-header .readonly-badge')?.textContent).toBe('Read-only');
+        expect(buildToolApprovalCard({ toolCallId: 'rw2', toolName: 'bash', args: '{}' }).querySelector('.readonly-badge')).toBeNull();
+    });
+});
+
+describe('changed-files checkpoint stepping', () => {
+    const changes = [{ filePath: '/w/a.ts', toolCallId: 'c1', toolName: 'edit', isNew: false, addedLines: 1, removedLines: 0, turnIndex: 1 }];
+
+    it('renders ◀ position/total ▶ with the ends disabled', () => {
+        const head = buildChangedFilesSection(changes, null, { position: 1, total: 1 });
+        expect(head.querySelector('.changed-files-position')?.textContent).toBe('1/1');
+        expect((head.querySelector('#btn-cp-prev') as HTMLButtonElement).disabled).toBe(false);
+        expect((head.querySelector('#btn-cp-next') as HTMLButtonElement).disabled).toBe(true);
+
+        const start = buildChangedFilesSection(changes, 0, { position: 0, total: 2 });
+        expect((start.querySelector('#btn-cp-prev') as HTMLButtonElement).disabled).toBe(true);
+        expect((start.querySelector('#btn-cp-next') as HTMLButtonElement).disabled).toBe(false);
+        expect(start.querySelector('.changed-files-position')?.textContent).toBe('0/2');
+        // Undo / Redo keep their place next to the stepper.
+        expect(start.querySelector('#btn-redo')).not.toBeNull();
+    });
+
+    it('omits the stepper when the host sends no timeline', () => {
+        expect(buildChangedFilesSection(changes, null).querySelector('.changed-files-steps')).toBeNull();
+        expect(buildChangedFilesSection(changes, null, { position: 0, total: 0 }).querySelector('.changed-files-steps')).toBeNull();
     });
 });

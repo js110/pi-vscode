@@ -328,31 +328,48 @@ export class DiffManager implements vscode.Disposable {
     private _suspendedOriginals = new Map<string, string | null>();
 
     suspendChangesAfter(turnIndex: number): void {
-        this._suspendedChanges = this._fileChanges.filter(c => c.turnIndex > turnIndex);
+        // Walking further back from an existing rollback keeps the tail that was
+        // already suspended (turns after the previous point) so Redo can still
+        // bring everything back; the newly cut turns go in front of it, which
+        // keeps the list ascending by turn.
+        const newlySuspended = this._fileChanges.filter(c => c.turnIndex > turnIndex);
         this._fileChanges = this._fileChanges.filter(c => c.turnIndex <= turnIndex);
+        this._suspendedChanges = [...newlySuspended, ...this._suspendedChanges];
 
         const remainingPaths = new Set(
             this._fileChanges.map(c => this._resolveFilePath(c.filePath))
         );
         for (const absPath of [...this._originalContents.keys()]) {
             if (!remainingPaths.has(absPath)) {
-                this._suspendedOriginals.set(absPath, this._originalContents.get(absPath)!);
+                if (!this._suspendedOriginals.has(absPath)) {
+                    this._suspendedOriginals.set(absPath, this._originalContents.get(absPath)!);
+                }
                 this._originalContents.delete(absPath);
             }
         }
     }
 
-    redoChanges(): void {
-        for (const change of this._suspendedChanges) {
+    /** Re-attach suspended changes. Without `target` everything returns (the
+     *  Redo button); with it only changes from turns ≤ `target`, leaving the rest
+     *  suspended for the step controls. */
+    redoChanges(target?: number): void {
+        const toRestore = target === undefined
+            ? this._suspendedChanges
+            : this._suspendedChanges.filter(c => c.turnIndex <= target);
+        for (const change of toRestore) {
             this._fileChanges.push(change);
         }
-        for (const [absPath, content] of this._suspendedOriginals) {
+        const restoredPaths = new Set(toRestore.map(c => this._resolveFilePath(c.filePath)));
+        for (const [absPath, content] of [...this._suspendedOriginals]) {
+            if (target !== undefined && !restoredPaths.has(absPath)) continue;
             if (!this._originalContents.has(absPath)) {
                 this._originalContents.set(absPath, content);
             }
+            this._suspendedOriginals.delete(absPath);
         }
-        this._suspendedChanges = [];
-        this._suspendedOriginals.clear();
+        this._suspendedChanges = target === undefined
+            ? []
+            : this._suspendedChanges.filter(c => c.turnIndex > target);
     }
 
     discardSuspended(): void {

@@ -103,4 +103,40 @@ describe('webview hot path', () => {
         expect(after).not.toBeNull();
         expect(after!.value).toBe('edited while streaming');
     });
+
+    it('folds the queue to one summary line until the user expands it', async () => {
+        // A permanently open list cost ~100px under the composer while streaming.
+        dispatch(stateSync({
+            isStreaming: true,
+            queuedMessages: [{ text: 'first in line', kind: 'followUp' }, { text: 'second', kind: 'steer' }],
+        }));
+        await pause();
+        const section = document.getElementById('queued-section') as HTMLDetailsElement;
+        expect(section.open).toBe(false);
+        expect(section.querySelector('.queued-count')?.textContent).toContain('2');
+        // The folded line previews the first message and announces the new arrival.
+        expect(section.querySelector('.queued-preview')?.textContent).toBe('first in line');
+        expect(section.querySelector('.queued-summary')?.classList.contains('queued-summary-flash')).toBe(true);
+        // The list is still there for the moment the user opens it.
+        expect(section.querySelectorAll('.queued-item').length).toBe(2);
+
+        // The user opens it: that choice sticks across unrelated frames.
+        section.open = true;
+        section.dispatchEvent(new Event('toggle'));
+        dispatch(stateSync({
+            isStreaming: true,
+            queuedMessages: [{ text: 'first in line', kind: 'followUp' }, { text: 'second', kind: 'steer' }],
+            contextUsage: { tokens: 9000, contextWindow: 200000, percent: 5 },
+        }));
+        await pause();
+        expect(section.open).toBe(true);
+
+        // The queue drains: the preference resets, the next queue folds again.
+        dispatch(stateSync({ isStreaming: true, queuedMessages: [] }));
+        await pause();
+        expect(section.style.display).toBe('none');
+        dispatch(stateSync({ isStreaming: true, queuedMessages: [{ text: 'later', kind: 'followUp' }] }));
+        await pause();
+        expect(section.open).toBe(false);
+    });
 });

@@ -328,10 +328,21 @@ export class PiSessionManager {
         return mapped.map((s) => ({ ...s }));
     }
 
-    async loadSession(sessionPath: string): Promise<boolean | void> {
+    /** Working directory this manager runs sessions in (a worktree tab pins its own). */
+    getCwd(): string {
+        return this._resolveCwd();
+    }
+
+    /** Resume `sessionPath`. Pi 1.5.2+ throws a `MissingSessionCwdError` (see
+     *  `isMissingSessionCwdError`) when the session's stored folder is gone;
+     *  `cwdOverride` then opens it in another folder instead. Returns false when
+     *  a `session_before_switch` hook cancelled the switch. */
+    async loadSession(sessionPath: string, options: { cwdOverride?: string } = {}): Promise<boolean | void> {
         if (!this._session) { return; }
         if (this._runtime && hasFunction(this._runtime, 'switchSession')) {
-            const result = await this._runtime.switchSession(sessionPath);
+            const switchOptions: { cwdOverride?: string } = {};
+            if (options.cwdOverride) { switchOptions.cwdOverride = options.cwdOverride; }
+            const result = await this._runtime.switchSession(sessionPath, switchOptions);
             return !result.cancelled;
         }
         this._unsubscribe?.();
@@ -354,6 +365,21 @@ export class PiSessionManager {
         if (!s || typeof s.setSessionName !== 'function') return;
         s.setSessionName(name);
         this._sessionsCache.invalidate();
+    }
+
+    /** Fork the current session at its leaf — a new session ID holding the
+     *  whole conversation — through Pi's runtime lifecycle (the `/clone` path).
+     *  The missing-cwd recovery uses it so the fork lands in the current cwd
+     *  while the original session file stays untouched. Returns false when no
+     *  runtime/leaf is available or a `session_before_fork` hook cancelled. */
+    async forkCurrent(): Promise<boolean> {
+        if (!this._runtime || !hasFunction(this._runtime, 'fork')) { return false; }
+        const manager = this._sessionManager;
+        const leafId = manager && hasFunction(manager, 'getLeafId') ? manager.getLeafId() : undefined;
+        if (!leafId) { return false; }
+        const result = await this._runtime.fork(leafId, { position: 'at' });
+        if (!result.cancelled) { this._sessionsCache.invalidate(); }
+        return !result.cancelled;
     }
 
     getCurrentSessionPath(): string | undefined {
@@ -466,6 +492,7 @@ export class PiSessionManager {
                 this._unsubscribe?.();
                 this._session = session;
                 this._sessionManager = session.sessionManager;
+                this._readOnlyToolsCache = undefined;
                 this._unsubscribe = session.subscribe(this.events.asSessionListener());
                 this._installToolApprovalHook(session);
                 this._installCacheWarmingMonitor(session);
@@ -829,6 +856,31 @@ export class PiSessionManager {
         return this._session.getActiveToolNames();
     }
 
+    private _readOnlyToolsCache: { signature: string; names: string[] } | undefined;
+
+    /** Active tools whose MCP server declares them read-only (`annotations.readOnlyHint`),
+     *  so the webview can badge their cards. Pi 1.4+ exposes the hint on
+     *  `getAllTools()`; recomputed only when the active tool set changes. */
+    getReadOnlyToolNames(): string[] {
+        const s = this._session;
+        if (!s || !hasFunction(s, 'getAllTools') || !hasFunction(s, 'getActiveToolNames')) { return []; }
+        const active = s.getActiveToolNames();
+        const signature = active.join('\u0000');
+        if (this._readOnlyToolsCache?.signature === signature) { return this._readOnlyToolsCache.names; }
+        let names: string[] = [];
+        try {
+            const readOnly = new Set<string>();
+            for (const tool of s.getAllTools() as Array<{ name?: string; annotations?: { readOnlyHint?: boolean } }>) {
+                if (tool?.annotations?.readOnlyHint === true && typeof tool.name === 'string') { readOnly.add(tool.name); }
+            }
+            names = active.filter((name) => readOnly.has(name));
+        } catch {
+            names = [];
+        }
+        this._readOnlyToolsCache = { signature, names };
+        return names;
+    }
+
     /** Restrict the active toolset (takes effect on the next agent turn). */
     setActiveToolsByName(toolNames: string[]): void {
         if (!this._session || !hasFunction(this._session, 'setActiveToolsByName')) { return; }
@@ -906,6 +958,7 @@ export class PiSessionManager {
             thinkingLevel: s.thinkingLevel,
             isStreaming: s.isStreaming,
             tools: s.getActiveToolNames(),
+            readOnlyTools: this.getReadOnlyToolNames(),
             sessionId: s.sessionId,
             sessionName: s.sessionName,
             contextUsage: this._getContextUsage(),

@@ -14,10 +14,10 @@
 // changed tail; that cache is the only module state here (alongside the
 // markdown renderer's block-id counter), and it is keyed by element so it
 // disappears with the node.
-import type { FileChangeInfo, ApprovalScope, ToolCallPendingInfo, ApplyPreviewInfo, PiConfigSnapshot } from '../../shared/protocol';
+import type { FileChangeInfo, ApprovalScope, ToolCallPendingInfo, ApplyPreviewInfo, PiConfigSnapshot, CheckpointNavInfo } from '../../shared/protocol';
 import { parseUnifiedHunks } from '../../shared/unified-hunks';
 import { t } from '../../shared/i18n';
-import { isDangerousTool } from '../../shared/tool-safety';
+import { isDangerousTool, renderCommandWithDanger, shellCommandOf } from '../../shared/tool-safety';
 import { splitStreamBlocks, computeUnchangedPrefix } from '../../shared/stream-blocks';
 import {
     escAttr,
@@ -176,19 +176,68 @@ export function reconcileStreamingText(textEl: HTMLElement, text: string): void 
 
 // ── Static view builders ──
 
-/** Welcome: one statement, set as a two-line lockup — "Just" in the panel
- *  foreground, "do it." in the accent gradient with a brush underline.
- *  Pure typography: no feature cards to grow stale. */
-export function buildWelcome(): HTMLElement {
+/** What an empty session can offer as a one-click start. Derived from live
+ *  editor state by main.ts, so nothing here is a feature card that can go
+ *  stale: a starter only appears while its context exists. */
+export interface WelcomeStarters {
+    /** Workspace-relative display path of the active editor file. */
+    fileLabel?: string;
+    /** The editor has a selection that will ride along with the next prompt. */
+    hasSelection: boolean;
+}
+
+type StarterKind = 'explainFile' | 'useSelection' | 'findTodos' | 'overview';
+
+function starterList(starters: WelcomeStarters): Array<{ kind: StarterKind; icon: string; label: string }> {
+    const list: Array<{ kind: StarterKind; icon: string; label: string }> = [];
+    if (starters.fileLabel) {
+        list.push({ kind: 'explainFile', icon: 'file-code', label: t('welcome.start.explainFile', { file: starters.fileLabel }) });
+    }
+    if (starters.hasSelection) {
+        list.push({ kind: 'useSelection', icon: 'selection', label: t('welcome.start.useSelection') });
+    }
+    list.push({ kind: 'findTodos', icon: 'checklist', label: t('welcome.start.findTodos') });
+    list.push({ kind: 'overview', icon: 'repo', label: t('welcome.start.overview') });
+    return list;
+}
+
+/** The one-click starters under the welcome statement. Each carries only its
+ *  kind (`data-starter`); main.ts owns the prompt text and the click. */
+export function buildWelcomeStarters(starters: WelcomeStarters): HTMLElement {
+    const items = starterList(starters);
+    const group = el('div', 'w-starters');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', t('welcome.starters.label'));
+    // Lets the caller tell "same starters" apart without diffing DOM.
+    group.dataset.key = items.map((item) => item.kind).join(',');
+    for (const item of items) {
+        const btn = el('button', 'w-starter') as HTMLButtonElement;
+        btn.type = 'button';
+        btn.dataset.starter = item.kind;
+        btn.title = item.label;
+        btn.innerHTML = `<span class="codicon codicon-${item.icon} codicon-sm" aria-hidden="true"></span><span class="w-starter-label">${escHtml(item.label)}</span>`;
+        group.appendChild(btn);
+    }
+    return group;
+}
+
+/** Welcome: one statement, set as a two-line lockup — the first line in the
+ *  panel foreground, the second in the accent gradient with a brush underline —
+ *  then the contextual starters and the keyboard hint. Pure typography plus
+ *  live actions: nothing static to grow stale. */
+export function buildWelcome(starters: WelcomeStarters = { hasSelection: false }): HTMLElement {
     const w = el('div', 'welcome');
     w.innerHTML = `
         <div class="w-pi">&pi;</div>
         <div class="w-statement">
-            <span class="ws-a">Just</span>
-            <span class="ws-b">do it.</span>
+            <span class="ws-a">${escHtml(t('welcome.statement.a'))}</span>
+            <span class="ws-b">${escHtml(t('welcome.statement.b'))}</span>
         </div>
-        <div class="w-hint">${t('welcome.hintShort')}</div>
     `;
+    w.appendChild(buildWelcomeStarters(starters));
+    const hint = el('div', 'w-hint');
+    hint.innerHTML = t('welcome.hintShort');
+    w.appendChild(hint);
     return w;
 }
 
@@ -354,11 +403,15 @@ export interface MessageRenderState {
     imageCache: Record<string, string>;
     rollbackPoint: number | null;
     approvalTraces: Map<string, ApprovalScope>;
+    /** Active tools whose server declares them read-only (MCP `readOnlyHint`). */
+    readOnlyTools?: ReadonlySet<string>;
+    /** Context for the empty-session starters (only read when there are no messages). */
+    welcome?: WelcomeStarters;
 }
 
 export function buildMessageTree(ctx: MessageRenderState): HTMLElement[] {
     if (ctx.messages.length === 0 && !ctx.isStreaming) {
-        return [buildWelcome()];
+        return [buildWelcome(ctx.welcome)];
     }
 
     const nodes: HTMLElement[] = [];
@@ -485,7 +538,7 @@ function buildMessage(msg: any, index: number, turnNumber: number | undefined, c
                 return buildDiffCard(matchingChange, msg);
             }
         }
-        return buildToolCard(msg, { allMessages: ctx.messages, msgIndex: index, approvalTraces: ctx.approvalTraces, imageCache: ctx.imageCache });
+        return buildToolCard(msg, { allMessages: ctx.messages, msgIndex: index, approvalTraces: ctx.approvalTraces, imageCache: ctx.imageCache, readOnlyTools: ctx.readOnlyTools });
     }
 
     if (role === 'user') {
@@ -696,15 +749,22 @@ function buildToolFooter(msg: any, allMessages: any[], msgIndex: number): HTMLEl
     return footer;
 }
 
-/** Shared tool-header inner spans (icon + name + status). Live cards build a
- *  header element from this; settled cards inline the same HTML. */
-function buildToolCardHeaderHtml(toolName: string, label: string, statusHtml: string): string {
-    return `<span class="tool-icon">${getToolIcon(toolName)}</span><span class="tool-name">${escHtml(label)}</span>${statusHtml}`;
+/** Badge for tools whose MCP server declares them read-only (`readOnlyHint`).
+ *  Author-declared, not verified — it tells the user the call does not modify
+ *  its environment, which is what an approval decision hinges on. */
+export function buildReadOnlyBadgeHtml(): string {
+    return `<span class="memory-badge readonly-badge" title="${escAttr(t('tool.readOnlyTitle'))}">${escHtml(t('tool.readOnly'))}</span>`;
 }
 
-export function buildToolCardHeader(toolName: string, label: string, statusHtml: string): HTMLElement {
+/** Shared tool-header inner spans (icon + name + optional badge + status). Live
+ *  cards build a header element from this; settled cards inline the same HTML. */
+function buildToolCardHeaderHtml(toolName: string, label: string, statusHtml: string, badgeHtml: string = ''): string {
+    return `<span class="tool-icon">${getToolIcon(toolName)}</span><span class="tool-name">${escHtml(label)}</span>${badgeHtml}${statusHtml}`;
+}
+
+export function buildToolCardHeader(toolName: string, label: string, statusHtml: string, badgeHtml: string = ''): HTMLElement {
     const header = el('div', 'tool-header');
-    header.innerHTML = buildToolCardHeaderHtml(toolName, label, statusHtml);
+    header.innerHTML = buildToolCardHeaderHtml(toolName, label, statusHtml, badgeHtml);
     return header;
 }
 
@@ -713,6 +773,8 @@ export interface ToolCardContext {
     msgIndex: number;
     approvalTraces: Map<string, ApprovalScope>;
     imageCache?: Record<string, string>;
+    /** Active tools declared read-only by their server; badges the header. */
+    readOnlyTools?: ReadonlySet<string>;
 }
 
 export function formatDuration(durationMs: number): string {
@@ -780,6 +842,7 @@ export function buildToolCard(msg: any, ctx: ToolCardContext): HTMLElement {
     const hasBody = (!!(resultContent || isBash) && !isRead) || hasRichOutput;
 
     const footer = buildToolFooter(msg, ctx.allMessages, ctx.msgIndex);
+    const badgeHtml = ctx.readOnlyTools?.has(toolName) ? buildReadOnlyBadgeHtml() : '';
 
     const wrapper = el('div', 'tool-card-wrapper');
 
@@ -789,7 +852,7 @@ export function buildToolCard(msg: any, ctx: ToolCardContext): HTMLElement {
 
         details.innerHTML = `
             <summary class="tool-header">
-                ${buildToolCardHeaderHtml(toolName, label, buildStatusHtml(isError ? 'error' : 'done'))}
+                ${buildToolCardHeaderHtml(toolName, label, buildStatusHtml(isError ? 'error' : 'done'), badgeHtml)}
                 <span class="tool-expand-arrow codicon codicon-chevron-right codicon-xs"></span>
             </summary>
         `;
@@ -807,7 +870,7 @@ export function buildToolCard(msg: any, ctx: ToolCardContext): HTMLElement {
 
     const card = el('div', `tool-card${isRead ? ' tool-clickable' : ''}`);
     if (isRead && filePath) card.dataset.filepath = filePath;
-    card.appendChild(buildToolCardHeader(toolName, label, buildStatusHtml(isError ? 'error' : 'done')));
+    card.appendChild(buildToolCardHeader(toolName, label, buildStatusHtml(isError ? 'error' : 'done'), badgeHtml));
 
     wrapper.appendChild(card);
     applyMemoryBadge(card, toolCallId, ctx.approvalTraces);
@@ -817,9 +880,13 @@ export function buildToolCard(msg: any, ctx: ToolCardContext): HTMLElement {
 
 // ── Approval cards ──
 
-export function buildToolApprovalCard(pending: ToolCallPendingInfo): HTMLElement {
+export function buildToolApprovalCard(pending: ToolCallPendingInfo, options: { readOnly?: boolean } = {}): HTMLElement {
     const parsedArgs = typeof pending.args === 'string' ? tryParseJSON(pending.args) : pending.args;
-    const label = getToolLabel(pending.toolName, parsedArgs);
+    // A shell approval is a decision about one command: show it in full, set
+    // apart and highlighted where it is destructive, instead of only as a
+    // truncated header label and a `command: "…"` args line.
+    const command = shellCommandOf(pending.toolName, parsedArgs);
+    const label = command ? getToolLabel(pending.toolName, undefined) : getToolLabel(pending.toolName, parsedArgs);
 
     const card = el('div', 'tool-approval-card');
     card.id = `approval-${pending.toolCallId}`;
@@ -830,10 +897,26 @@ export function buildToolApprovalCard(pending: ToolCallPendingInfo): HTMLElement
     card.tabIndex = -1;
     card.setAttribute('aria-label', `${t('approval.awaiting')}: ${pending.toolName}`);
 
-    card.appendChild(buildToolCardHeader(pending.toolName, label, `<span class="tool-status pending">${escHtml(t('approval.awaiting'))}</span>`));
+    card.appendChild(buildToolCardHeader(
+        pending.toolName,
+        label,
+        `<span class="tool-status pending">${escHtml(t('approval.awaiting'))}</span>`,
+        options.readOnly ? buildReadOnlyBadgeHtml() : '',
+    ));
 
+    if (command) {
+        const cmd = el('pre', 'approval-command');
+        cmd.tabIndex = 0;
+        cmd.setAttribute('aria-label', t('approval.commandLabel'));
+        cmd.innerHTML = renderCommandWithDanger(command);
+        card.appendChild(cmd);
+    }
+
+    const shownArgs = command && parsedArgs && typeof parsedArgs === 'object'
+        ? Object.fromEntries(Object.entries(parsedArgs).filter(([key]) => key !== 'command'))
+        : parsedArgs;
     const args = el('div', 'approval-args');
-    args.textContent = formatToolArgs(parsedArgs);
+    args.textContent = formatToolArgs(shownArgs);
     card.appendChild(args);
 
     const actions = el('div', 'approval-actions');
@@ -883,7 +966,7 @@ export function buildApplyPreviewCard(preview: ApplyPreviewInfo): HTMLElement {
 
 // ── Changed files section ──
 
-export function buildChangedFilesSection(fileChanges: FileChangeInfo[], rollbackPoint: number | null): HTMLElement {
+export function buildChangedFilesSection(fileChanges: FileChangeInfo[], rollbackPoint: number | null, nav?: CheckpointNavInfo): HTMLElement {
     const details = document.createElement('details');
     details.className = 'changed-files-section';
     details.id = 'changed-files-bar';
@@ -895,17 +978,33 @@ export function buildChangedFilesSection(fileChanges: FileChangeInfo[], rollback
     const uniqueFiles = [...fileMap.values()];
     const count = uniqueFiles.length;
 
+    // ◀ ▶ walk the checkpoint timeline one turn at a time (Roo Code style).
+    // Stepping keeps everything suspended, so it needs no confirmation; the
+    // Undo / Redo buttons keep their all-or-nothing, confirmed semantics.
+    const hasTimeline = (nav?.total ?? 0) > 0;
+    const canPrev = hasTimeline && nav!.position > 0;
+    const canNext = hasTimeline && nav!.position < nav!.total;
+    const stepButtons = hasTimeline ? `
+        <span class="changed-files-steps" role="group" aria-label="${escAttr(t('files.checkpointPosition', { position: nav!.position, total: nav!.total }))}">
+            <button class="changed-files-link changed-files-step" id="btn-cp-prev" title="${escAttr(t('files.prevCheckpoint'))}"${canPrev ? '' : ' disabled'}><span class="codicon codicon-chevron-left codicon-xs"></span></button>
+            <span class="changed-files-position" title="${escAttr(t('files.checkpointPosition', { position: nav!.position, total: nav!.total }))}">${nav!.position}/${nav!.total}</span>
+            <button class="changed-files-link changed-files-step" id="btn-cp-next" title="${escAttr(t('files.nextCheckpoint'))}"${canNext ? '' : ' disabled'}><span class="codicon codicon-chevron-right codicon-xs"></span></button>
+        </span>` : '';
+
     const summary = document.createElement('summary');
     summary.className = 'changed-files-summary';
+    // Labels sit in their own span so a narrow side bar can reduce these to
+    // icon buttons; the accessible name is set explicitly for exactly that case.
     const undoRedoBtn = rollbackPoint !== null
-        ? `<button class="changed-files-link" id="btn-redo" title="${escAttr(t('files.redoTitle'))}">${escHtml(t('files.redo'))}</button>`
-        : `<button class="changed-files-link" id="btn-undo" title="${escAttr(t('files.undoTitle'))}">${escHtml(t('files.undo'))}</button>`;
+        ? `<button class="changed-files-link" id="btn-redo" title="${escAttr(t('files.redoTitle'))}" aria-label="${escAttr(t('files.redoTitle'))}"><span class="codicon codicon-redo codicon-xs" aria-hidden="true"></span><span class="cfl-label">${escHtml(t('files.redo'))}</span></button>`
+        : `<button class="changed-files-link" id="btn-undo" title="${escAttr(t('files.undoTitle'))}" aria-label="${escAttr(t('files.undoTitle'))}"><span class="codicon codicon-discard codicon-xs" aria-hidden="true"></span><span class="cfl-label">${escHtml(t('files.undo'))}</span></button>`;
     summary.innerHTML = `
         <span class="changed-files-arrow codicon codicon-chevron-right codicon-xs"></span>
         <span class="changed-files-count">${escHtml(t(count === 1 ? 'files.countOne' : 'files.countMany', { n: count }))}</span>
         <span class="changed-files-spacer"></span>
+        ${stepButtons}
         ${undoRedoBtn}
-        <button class="changed-files-review-btn" id="btn-review-all" title="${escAttr(t('files.reviewTitle'))}">${escHtml(t('files.review'))}</button>
+        <button class="changed-files-review-btn" id="btn-review-all" title="${escAttr(t('files.reviewTitle'))}" aria-label="${escAttr(t('files.reviewTitle'))}"><span class="codicon codicon-diff codicon-xs" aria-hidden="true"></span><span class="cfl-label">${escHtml(t('files.review'))}</span></button>
     `;
     details.appendChild(summary);
 

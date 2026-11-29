@@ -67,6 +67,57 @@ export function buildFilesPrompt(files: FileContext[]): string {
     return `${intro}\n\n${parts.join('\n\n')}`;
 }
 
+export const MAX_ADD_CONTEXT_CHARS = 12_000;
+
+/** Context added through a context menu can be arbitrarily long (a build log,
+ *  a generated diff). Keep the head and say so, rather than silently dropping
+ *  the tail or flooding the context window. */
+export function clampContextText(text: string, max = MAX_ADD_CONTEXT_CHARS): string {
+    const clean = text.replace(/\r\n/g, '\n').trimEnd();
+    if (clean.length <= max) return clean;
+    return clean.slice(0, max) + t('add.truncated', { n: clean.length - max });
+}
+
+/** Terminal selection / last command output. */
+export function buildTerminalContext(label: string, text: string): string {
+    const fence = fenceFor(text);
+    return `${label}\n\n${fence}\n${clampContextText(text)}\n${fence}`;
+}
+
+/** Uncommitted diff of one file (SCM "Add File Changes to Chat"). */
+export function buildScmChangePrompt(entries: Array<{ displayPath: string; diff: string }>): string {
+    if (entries.length === 1) {
+        return `${t('add.scmChange', { path: entries[0].displayPath })}\n\n\`\`\`diff\n${clampContextText(entries[0].diff)}\n\`\`\``;
+    }
+    const parts = entries.map((e) => `### ${e.displayPath}\n\`\`\`diff\n${clampContextText(e.diff)}\n\`\`\``);
+    return `${t('add.scmChangeMany', { n: entries.length })}\n\n${parts.join('\n\n')}`;
+}
+
+export interface ProblemContext {
+    displayPath: string;
+    /** 1-based line of the problem. */
+    line: number;
+    message: string;
+    /** Reporting source (language server name), when the editor names one. */
+    source?: string;
+    languageId?: string;
+    /** A few lines of context around the problem. */
+    excerpt?: string;
+}
+
+/** "Fix with Pi" from the Problems panel. */
+export function buildProblemPrompt(ctx: ProblemContext): string {
+    const head = t('add.problem', {
+        source: ctx.source ?? t('add.problemDefaultSource'),
+        path: ctx.displayPath,
+        line: ctx.line,
+        message: ctx.message,
+    });
+    if (!ctx.excerpt) return head;
+    const fence = fenceFor(ctx.excerpt);
+    return `${head}\n\n${fence}${ctx.languageId ?? ''}\n${clampContextText(ctx.excerpt)}\n${fence}`;
+}
+
 const EXT_LANG: Record<string, string> = {
     '.ts': 'typescript', '.tsx': 'tsx', '.js': 'javascript', '.jsx': 'jsx',
     '.py': 'python', '.json': 'json', '.md': 'markdown', '.go': 'go',

@@ -1,5 +1,5 @@
-import { describe, it, expect, vi } from 'vitest';
-import { SidebarProvider } from '../../../providers/sidebar';
+import { describe, it, expect, vi, afterEach } from 'vitest';
+import { SidebarProvider, currentThemeKind, supportsSecondarySidebarContribution } from '../../../providers/sidebar';
 import type { ClientMessage, ServerMessage } from '../../../shared/protocol';
 import * as vscode from 'vscode';
 
@@ -20,27 +20,38 @@ function makeTabManager() {
 
 function makeWebviewView() {
     const disposeCbs: (() => void)[] = [];
+    const visibilityCbs: (() => void)[] = [];
     const posted: ServerMessage[] = [];
-    return {
-        view: {
-            webview: {
-                options: {},
-                html: '',
-                cspSource: 'test-csp',
-                asWebviewUri: vi.fn((u: unknown) => u),
-                onDidReceiveMessage: vi.fn(),
-                postMessage: vi.fn(async (msg: ServerMessage) => {
-                    posted.push(msg);
-                    return true;
-                }),
-            },
-            onDidDispose: vi.fn((cb: () => void) => {
-                disposeCbs.push(cb);
-                return { dispose: () => {} };
+    const view = {
+        visible: true,
+        webview: {
+            options: {},
+            html: '',
+            cspSource: 'test-csp',
+            asWebviewUri: vi.fn((u: unknown) => u),
+            onDidReceiveMessage: vi.fn(),
+            postMessage: vi.fn(async (msg: ServerMessage) => {
+                posted.push(msg);
+                return true;
             }),
-        } as any,
+        },
+        onDidDispose: vi.fn((cb: () => void) => {
+            disposeCbs.push(cb);
+            return { dispose: () => {} };
+        }),
+        onDidChangeVisibility: vi.fn((cb: () => void) => {
+            visibilityCbs.push(cb);
+            return { dispose: () => {} };
+        }),
+    } as any;
+    return {
+        view,
         posted,
         fireDispose: () => disposeCbs.forEach((cb) => cb()),
+        fireVisibility: (visible: boolean) => {
+            view.visible = visible;
+            visibilityCbs.forEach((cb) => cb());
+        },
     };
 }
 
@@ -319,5 +330,362 @@ describe('SidebarProvider webview lifecycle', () => {
         cb();
         expect(posted.filter((m) => m.type === 'stateSync').length).toBe(shared + 1);
         expect(tm.getSnapshot).toHaveBeenCalledTimes(3);
+    });
+});
+
+function wire2(provider: SidebarProvider) {
+    const made = makeWebviewView();
+    provider.resolveWebviewView(made.view, {} as any, {} as any);
+    const receive = made.view.webview.onDidReceiveMessage.mock.calls[0][0] as (msg: ClientMessage) => Promise<void>;
+    return { ...made, receive };
+}
+
+describe('panel keybinding context (pi-agent.chatFocused)', () => {
+    /** Webview → host messages the way `onDidReceiveMessage` delivers them. */
+    function wire(provider: SidebarProvider) {
+        const made = makeWebviewView();
+        provider.resolveWebviewView(made.view, {} as any, {} as any);
+        const receive = made.view.webview.onDidReceiveMessage.mock.calls[0][0] as (msg: ClientMessage) => Promise<void>;
+        return { ...made, receive };
+    }
+    const contextCalls = (spy: { mock: { calls: unknown[][] } }) =>
+        spy.mock.calls.filter((c) => c[0] === 'setContext' && c[1] === 'pi-agent.chatFocused').map((c) => c[2]);
+
+    it("starts unfocused and only the webview's real focus reports flip it", async () => {
+        const spy = vi.spyOn(vscode.commands, 'executeCommand');
+        const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+        const { receive } = wire(provider);
+        expect(contextCalls(spy)).toEqual([false]);
+
+        await receive({ type: 'chatFocusChanged', focused: true });
+        expect(contextCalls(spy)).toEqual([false, true]);
+        await receive({ type: 'chatFocusChanged', focused: false });
+        expect(contextCalls(spy)).toEqual([false, true, false]);
+        spy.mockRestore();
+    });
+
+    it('never reports focus for a hidden view', async () => {
+        // A stale report must not let panel-only keybindings fire while the
+        // user is typing in an editor.
+        const spy = vi.spyOn(vscode.commands, 'executeCommand');
+        const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+        const { view, receive } = wire(provider);
+        view.visible = false;
+        await receive({ type: 'chatFocusChanged', focused: true });
+        expect(contextCalls(spy)).toEqual([false]);
+        spy.mockRestore();
+    });
+
+    it('clears the context when the view is hidden or disposed while focused', async () => {
+        // The document gets no blur event when its surface goes away.
+        const spy = vi.spyOn(vscode.commands, 'executeCommand');
+        const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+        const { view, fireVisibility, fireDispose, receive } = wire(provider);
+        await receive({ type: 'chatFocusChanged', focused: true });
+        expect(contextCalls(spy).at(-1)).toBe(true);
+
+        fireVisibility(false);
+        expect(contextCalls(spy).at(-1)).toBe(false);
+
+        fireVisibility(true);
+        await receive({ type: 'chatFocusChanged', focused: true });
+        expect(contextCalls(spy).at(-1)).toBe(true);
+        fireDispose();
+        expect(contextCalls(spy).at(-1)).toBe(false);
+        expect(view.onDidChangeVisibility).toHaveBeenCalledTimes(1);
+        spy.mockRestore();
+    });
+
+    it('Focus Chat asks the webview to put the caret in the composer', () => {
+        const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+        const { posted } = wire(provider);
+        provider.focusComposer();
+        expect(posted).toContainEqual({ type: 'uiCommand', command: 'focusComposer' });
+    });
+});
+
+describe('supportsSecondarySidebarContribution', () => {
+    it('follows the VS Code version that introduced the contribution point', () => {
+        expect(supportsSecondarySidebarContribution('1.100.0')).toBe(false);
+        expect(supportsSecondarySidebarContribution('1.100.2')).toBe(false);
+        expect(supportsSecondarySidebarContribution('1.101.0')).toBe(true);
+        expect(supportsSecondarySidebarContribution('1.101.0-insider')).toBe(true);
+        expect(supportsSecondarySidebarContribution('1.148.0')).toBe(true);
+        expect(supportsSecondarySidebarContribution('2.0.0')).toBe(true);
+        expect(supportsSecondarySidebarContribution('0.0.0')).toBe(true); // placeholder (tests): assume current
+    });
+});
+
+describe('theme kind attribute (data-vscode-theme-kind)', () => {
+    it('buckets ColorThemeKind by numeric value and defaults to dark', () => {
+        const win = vscode.window as unknown as { activeColorTheme?: { kind: number } };
+        const original = win.activeColorTheme;
+        try {
+            delete win.activeColorTheme;
+            expect(currentThemeKind()).toBe('dark');
+            for (const [kind, expected] of [[1, 'light'], [2, 'dark'], [3, 'hc-dark'], [4, 'hc-light']] as const) {
+                win.activeColorTheme = { kind };
+                expect(currentThemeKind()).toBe(expected);
+            }
+        } finally {
+            win.activeColorTheme = original;
+        }
+    });
+
+    it('is written into the shell HTML and pushed again when the theme changes', () => {
+        const win = vscode.window as unknown as { activeColorTheme?: { kind: number } };
+        const original = win.activeColorTheme;
+        try {
+            win.activeColorTheme = { kind: 1 };
+            const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+            const { view, posted } = makeWebviewView();
+            provider.resolveWebviewView(view, {} as any, {} as any);
+            expect((view.webview as any).html).toContain('data-vscode-theme-kind="light"');
+
+            win.activeColorTheme = { kind: 2 };
+            provider.notifyThemeKindChanged();
+            expect(posted).toContainEqual({ type: 'themeKindChanged', kind: 'dark' });
+        } finally {
+            win.activeColorTheme = original;
+        }
+    });
+});
+
+/** A stand-in for `vscode.window.createWebviewPanel`. */
+function makePanel() {
+    const disposeCbs: (() => void)[] = [];
+    const posted: ServerMessage[] = [];
+    const panel = {
+        viewColumn: 2,
+        reveal: vi.fn(),
+        webview: {
+            options: {},
+            html: '',
+            cspSource: 'test-csp',
+            asWebviewUri: vi.fn((u: unknown) => u),
+            onDidReceiveMessage: vi.fn(),
+            postMessage: vi.fn(async (msg: ServerMessage) => { posted.push(msg); return true; }),
+        },
+        onDidDispose: vi.fn((cb: () => void) => { disposeCbs.push(cb); return { dispose: () => {} }; }),
+    } as any;
+    return { panel, posted, fireDispose: () => disposeCbs.forEach((cb) => cb()) };
+}
+
+describe('popout editor tab (a second surface of the same conversation)', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('opens once, mirrors the state to every surface, and reveals the tab', async () => {
+        const exec = vi.spyOn(vscode.commands, 'executeCommand').mockResolvedValue(undefined);
+        const made = makePanel();
+        const create = vi.spyOn(vscode.window, 'createWebviewPanel').mockReturnValue(made.panel);
+        const tm = makeTabManager();
+        const provider = new SidebarProvider({} as any, tm, makeSelectionTracker());
+        const view = makeWebviewView();
+        provider.resolveWebviewView(view.view, {} as any, {} as any);
+        await flush();
+
+        provider.openInTab();
+        expect(create).toHaveBeenCalledTimes(1);
+        expect((made.panel.webview as any).html).toContain('data-surface="panel"');
+        // The tab boots with the same first frame the view gets.
+        expect(made.posted.some((m) => m.type === 'stateSync')).toBe(true);
+        expect(made.posted.some((m) => m.type === 'langChanged')).toBe(true);
+
+        // A state change reaches both surfaces.
+        const emit = tm.onStateChange.mock.calls[0][0] as () => void;
+        tm.getSnapshot.mockReturnValue({ state: { messages: [{ role: 'user', content: 'x' }], isStreaming: false, tools: [] }, images: undefined });
+        emit();
+        expect(view.posted.some((m) => m.type === 'stateSync' && (m.state as any).messages?.[0]?.content === 'x')).toBe(true);
+        expect(made.posted.some((m) => m.type === 'stateSync' && (m.state as any).messages?.[0]?.content === 'x')).toBe(true);
+
+        // A second call reveals the existing tab instead of opening another; Focus Chat prefers it too.
+        provider.openInTab();
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(made.panel.reveal).toHaveBeenCalled();
+        await provider.reveal();
+        expect(exec).not.toHaveBeenCalledWith('pi-agent.chat.focus');
+        expect(made.panel.reveal).toHaveBeenCalledTimes(2);
+
+        // Closing the tab returns Focus Chat to the side-bar view.
+        made.fireDispose();
+        await provider.reveal();
+        expect(exec).toHaveBeenLastCalledWith('pi-agent.chat.focus');
+    });
+
+    it('tracks which surface holds the keybinding context', async () => {
+        const spy = vi.spyOn(vscode.commands, 'executeCommand');
+        const made = makePanel();
+        vi.spyOn(vscode.window, 'createWebviewPanel').mockReturnValue(made.panel);
+        const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+        const view = makeWebviewView();
+        provider.resolveWebviewView(view.view, {} as any, {} as any);
+        provider.openInTab();
+        const receiveView = view.view.webview.onDidReceiveMessage.mock.calls[0][0] as (msg: ClientMessage) => Promise<void>;
+        const receivePanel = made.panel.webview.onDidReceiveMessage.mock.calls[0][0] as (msg: ClientMessage) => Promise<void>;
+        const calls = () => spy.mock.calls.filter((c) => c[0] === 'setContext' && c[1] === 'pi-agent.chatFocused').map((c) => c[2]);
+
+        await receivePanel({ type: 'chatFocusChanged', focused: true });
+        expect(calls().at(-1)).toBe(true);
+        // The side bar being hidden must not steal the context from the focused tab.
+        view.fireVisibility(false);
+        expect(calls().at(-1)).toBe(true);
+        // But the tab going away while focused does release it.
+        made.fireDispose();
+        expect(calls().at(-1)).toBe(false);
+    });
+});
+
+describe('entry points (batch: panel location + view/title actions)', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('reveals the view that the panelLocation setting enables', async () => {
+        // Only the enabled one of the two contributed views has a `.focus`
+        // command; the other is hidden by its `when` clause.
+        const exec = vi.spyOn(vscode.commands, 'executeCommand').mockResolvedValue(undefined);
+        const cfg = vi.spyOn(vscode.workspace, 'getConfiguration');
+        const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+
+        cfg.mockReturnValue({ get: (_key: string, fallback: unknown) => fallback } as any);
+        await provider.reveal();
+        expect(exec).toHaveBeenLastCalledWith('pi-agent.chat.focus');
+
+        cfg.mockReturnValue({ get: (key: string, fallback: unknown) => (key === 'panelLocation' ? 'primary' : fallback) } as any);
+        await provider.reveal();
+        expect(exec).toHaveBeenLastCalledWith('pi-agent.chatPrimary.focus');
+    });
+
+    it('relays only the numbers a keybinding may pass (tab index / direction)', () => {
+        const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+        const { view, posted } = makeWebviewView();
+        provider.resolveWebviewView(view, {} as any, {} as any);
+
+        provider.switchTab({ index: 2 });
+        provider.switchTab({ delta: -1 });
+        provider.cycleThinking({ delta: 1 });
+        provider.switchTab('nonsense');
+        provider.cycleThinking({ index: 1.5, delta: 'up' });
+        provider.openCommandMenu();
+
+        expect(posted).toContainEqual({ type: 'uiCommand', command: 'switchTab', args: { index: 2 } });
+        expect(posted).toContainEqual({ type: 'uiCommand', command: 'switchTab', args: { delta: -1 } });
+        expect(posted).toContainEqual({ type: 'uiCommand', command: 'cycleThinking', args: { delta: 1 } });
+        expect(posted).toContainEqual({ type: 'uiCommand', command: 'switchTab', args: {} });
+        expect(posted).toContainEqual({ type: 'uiCommand', command: 'cycleThinking', args: {} });
+        expect(posted).toContainEqual({ type: 'uiCommand', command: 'slashMenu' });
+    });
+
+    it('hands the composer settings to the panel (handshake + change), falling back on unknown values', async () => {
+        const cfg = vi.spyOn(vscode.workspace, 'getConfiguration').mockReturnValue({
+            get: (key: string, fallback: unknown) => ({ sendKey: 'smart', followUpDelivery: 'bogus' } as Record<string, unknown>)[key] ?? fallback,
+        } as any);
+        const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+        const { posted, receive } = wire2(provider);
+
+        provider.notifyComposerSettingsChanged();
+        expect(posted).toContainEqual({ type: 'composerSettingsChanged', sendKey: 'smart', followUpDelivery: 'steer' });
+
+        cfg.mockReturnValue({ get: (key: string, fallback: unknown) => ({ sendKey: 'nope', followUpDelivery: 'queue' } as Record<string, unknown>)[key] ?? fallback } as any);
+        await receive({ type: 'getState' });
+        expect(posted).toContainEqual({ type: 'composerSettingsChanged', sendKey: 'enter', followUpDelivery: 'queue' });
+        cfg.mockRestore();
+    });
+
+    it('pins the panel type scale only when pi-agent.fontSize was set explicitly', () => {
+        const cfg = vi.spyOn(vscode.workspace, 'getConfiguration');
+        const htmlFor = (inspect: () => unknown): string => {
+            cfg.mockReturnValue({ get: (key: string, fallback: unknown) => (key === 'fontSize' ? 15 : fallback), inspect } as any);
+            const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+            const { view } = makeWebviewView();
+            provider.resolveWebviewView(view, {} as any, {} as any);
+            return (view.webview as any).html as string;
+        };
+        // Unset in every scope: follow VS Code's own font size.
+        expect(htmlFor(() => ({ globalValue: undefined, workspaceValue: undefined, workspaceFolderValue: undefined }))).not.toContain('--fs-base:');
+        // Set by the user: pin the panel's scale.
+        expect(htmlFor(() => ({ globalValue: 15, workspaceValue: undefined, workspaceFolderValue: undefined }))).toContain('--fs-base: 15px;');
+        cfg.mockRestore();
+    });
+
+    it('insertComposerText forwards the text verbatim', () => {
+        const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+        const { posted } = wire2(provider);
+        provider.insertComposerText('```\nnpm test\n```');
+        expect(posted).toContainEqual({ type: 'uiCommand', command: 'insertText', args: { text: '```\nnpm test\n```' } });
+    });
+
+    it('addresses one surface: the focused one, never every open draft', async () => {
+        const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+        const view = makeWebviewView();
+        provider.resolveWebviewView(view.view, {} as any, {} as any);
+        const pop = makePanel();
+        vi.spyOn(vscode.window, 'createWebviewPanel').mockReturnValue(pop.panel);
+        provider.openInTab();
+        const receivePanel = pop.panel.webview.onDidReceiveMessage.mock.calls[0][0] as (msg: ClientMessage) => Promise<void>;
+
+        // Keyboard focus sits in the editor tab: "add to chat" must land there only.
+        await receivePanel({ type: 'chatFocusChanged', focused: true });
+        provider.insertComposerText('terminal output');
+        provider.switchTab({ delta: 1 });
+        expect(pop.posted.filter((m) => m.type === 'uiCommand').length).toBe(2);
+        expect(view.posted.filter((m) => m.type === 'uiCommand').length).toBe(0);
+
+        // An explicit surface always wins (Focus Chat addresses what it revealed).
+        provider.focusComposer(view.view);
+        expect(view.posted.filter((m) => m.type === 'uiCommand')).toEqual([{ type: 'uiCommand', command: 'focusComposer' }]);
+
+        // Blur: the last-used surface (the tab) keeps receiving, the side bar still does not.
+        await receivePanel({ type: 'chatFocusChanged', focused: false });
+        provider.openSessions();
+        expect(pop.posted.filter((m) => (m as any).command === 'sessions').length).toBe(1);
+        expect(view.posted.filter((m) => (m as any).command === 'sessions').length).toBe(0);
+    });
+
+    it('uses the Activity Bar view on VS Code versions without Secondary Side Bar contributions', async () => {
+        const exec = vi.spyOn(vscode.commands, 'executeCommand').mockResolvedValue(undefined);
+        const original = vscode.version;
+        const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+        const { view } = makeWebviewView();
+        provider.resolveWebviewView(view, {} as any, {} as any);
+        try {
+            (vscode as unknown as { version: string }).version = '1.100.0';
+            await provider.reveal();
+            expect(exec).toHaveBeenLastCalledWith('pi-agent.chatPrimary.focus');
+
+            (vscode as unknown as { version: string }).version = '1.101.0';
+            await provider.reveal();
+            expect(exec).toHaveBeenLastCalledWith('pi-agent.chat.focus');
+            // reveal() names the surface it showed so the caller can address it.
+            const surface = await provider.reveal();
+            expect(surface).toBe(view);
+        } finally {
+            (vscode as unknown as { version: string }).version = original;
+            exec.mockRestore();
+        }
+    });
+
+    it('delivers a Focus Chat asked before the document existed on its getState handshake — and nothing else does', async () => {
+        const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+        // No live document yet (first open): the request waits for the handshake,
+        // where the composer is guaranteed to exist.
+        provider.focusComposer();
+        const first = makeWebviewView();
+        provider.resolveWebviewView(first.view, {} as any, {} as any);
+        const receive = first.view.webview.onDidReceiveMessage.mock.calls[0][0] as (msg: ClientMessage) => Promise<void>;
+        await receive({ type: 'getState' });
+        expect(first.posted).toContainEqual({ type: 'uiCommand', command: 'focusComposer' });
+
+        // Later handshakes (view re-created after being hidden) must not steal focus.
+        await receive({ type: 'getState' });
+        expect(first.posted.filter((m) => (m as any).command === 'focusComposer').length).toBe(1);
+    });
+
+    it('forwards the view/title actions to the panel', () => {
+        const provider = new SidebarProvider({} as any, makeTabManager(), makeSelectionTracker());
+        const { view, posted } = makeWebviewView();
+        provider.resolveWebviewView(view, {} as any, {} as any);
+        provider.openSessions();
+        provider.toggleFocusView();
+        expect(posted).toContainEqual({ type: 'uiCommand', command: 'sessions' });
+        expect(posted).toContainEqual({ type: 'uiCommand', command: 'toggleFocusView' });
     });
 });

@@ -1,12 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-    buildSelectionPrompt,
-    buildFilesPrompt,
-    languageIdForPath,
-    isSelectionTooLarge,
-    selectionLineRange,
-    MAX_SELECTION_CHARS,
-} from '../../../providers/send-to-pi';
+import { buildSelectionPrompt, buildFilesPrompt, languageIdForPath, isSelectionTooLarge, selectionLineRange, MAX_SELECTION_CHARS, buildTerminalContext, buildScmChangePrompt, buildProblemPrompt, clampContextText, MAX_ADD_CONTEXT_CHARS } from '../../../providers/send-to-pi';
 
 describe('buildSelectionPrompt', () => {
     it('includes path, line range, and a fenced code block', () => {
@@ -117,5 +110,41 @@ describe('languageIdForPath', () => {
     it('returns an empty string for unknown extensions', () => {
         expect(languageIdForPath('file.unknownext')).toBe('');
         expect(languageIdForPath('README')).toBe('');
+    });
+});
+
+describe('"add to chat" prompt builders', () => {
+    it('wraps terminal text and a file diff in fences and clamps very long context', () => {
+        const term = buildTerminalContext('Output:', 'line 1\nline 2');
+        expect(term).toContain('Output:');
+        expect(term).toContain('```\nline 1\nline 2\n```');
+
+        const diff = buildScmChangePrompt([{ displayPath: 'src/a.ts', diff: '@@ -1 +1 @@\n-old\n+new' }]);
+        expect(diff).toContain('`src/a.ts`');
+        expect(diff).toContain('```diff\n@@ -1 +1 @@\n-old\n+new\n```');
+
+        // Multi-select in the Source Control view: one entry per file.
+        const many = buildScmChangePrompt([
+            { displayPath: 'src/a.ts', diff: '+a' },
+            { displayPath: 'src/b.ts', diff: '+b' },
+        ]);
+        expect(many).toContain('2 files');
+        expect(many).toContain('### src/a.ts\n```diff\n+a\n```');
+        expect(many).toContain('### src/b.ts\n```diff\n+b\n```');
+
+        const long = 'x'.repeat(MAX_ADD_CONTEXT_CHARS + 500);
+        const clamped = clampContextText(long);
+        expect(clamped.length).toBeLessThan(long.length);
+        expect(clamped).toContain('500');
+        expect(clampContextText('  short \r\n')).toBe('  short');
+    });
+
+    it('builds a fix-it prompt with the code excerpt around the problem', () => {
+        const prompt = buildProblemPrompt({ displayPath: 'src/a.ts', line: 3, message: 'Cannot find x.', source: 'ts', languageId: 'typescript', excerpt: 'a\nb\nc' });
+        expect(prompt).toContain('`src/a.ts`');
+        expect(prompt).toContain('line 3');
+        expect(prompt).toContain('Cannot find x.');
+        expect(prompt).toContain('```typescript\na\nb\nc\n```');
+        expect(buildProblemPrompt({ displayPath: 'a.ts', line: 1, message: 'm' })).toContain('the editor');
     });
 });

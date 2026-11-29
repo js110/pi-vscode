@@ -57,8 +57,12 @@ describe('i18n', () => {
     it('labels thinking levels in the active language', () => {
         setLang('en');
         expect(thinkingLevelLabel('high')).toBe('High');
+        expect(thinkingLevelLabel('xhigh')).toBe('Extra high');
+        expect(thinkingLevelLabel('max')).toBe('Max');
         setLang('zh');
         expect(thinkingLevelLabel('high')).toBe('高');
+        expect(thinkingLevelLabel('xhigh')).toBe('极高');
+        expect(thinkingLevelLabel('max')).toBe('最大');
         expect(thinkingLevelLabel('weird')).toBe('weird');
     });
 });

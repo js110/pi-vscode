@@ -1,14 +1,14 @@
-import type { ClientMessage, ServerMessage, SerializedAgentState, FileChangeInfo, TabInfo, ToolCallPendingInfo, SkillInfo, CommandInfo, PiConfigSnapshot, ApprovalScope, ApplyPreviewInfo, MentionSymbolItem, SessionOccupancy, SelectionContextInfo, CacheWarmingStatusInfo, CacheWarmingDecisionInfo, QueuedMessage } from '../shared/protocol';
+import type { ClientMessage, ServerMessage, SerializedAgentState, FileChangeInfo, TabInfo, ToolCallPendingInfo, SkillInfo, CommandInfo, PiConfigSnapshot, ApprovalScope, ApplyPreviewInfo, MentionSymbolItem, SessionOccupancy, SelectionContextInfo, CacheWarmingStatusInfo, CacheWarmingDecisionInfo, QueuedMessage, CheckpointNavInfo, UiCommand } from '../shared/protocol';;
 import { buildOccupancyBannerHtml } from './render/occupancy';
 import { buildSessionTreePanel, buildExtensionDialog } from './render/native-panels';
-import { buildToolOutput, formatDuration } from './render/messages';
+import { buildToolOutput, formatDuration, buildWelcomeStarters, type WelcomeStarters } from './render/messages';
 import { getRunOutcome } from '../shared/run-outcome';
-import type { ExtensionUiState, SessionTreeEntryInfo } from '../shared/protocol';
+import type { ComposerSendMode, ExtensionUiState, FollowUpDelivery, SessionTreeEntryInfo, UiCommandArgs } from '../shared/protocol';
 import { MAX_IMAGES_PER_PROMPT, MAX_IMAGE_BYTES } from '../shared/image-input';
 import { normalizeImageFile } from './image-resize';
-import { matchesModelFilter } from '../shared/model-filter';
+import { matchesModelFilter, shortenModelName } from '../shared/model-filter';
 import { rankSlashMenuItems } from '../shared/slash-commands';
-import { t, setLang, type TextKey } from '../shared/i18n';
+import { t, setLang, thinkingLevelLabel, type TextKey } from '../shared/i18n';
 import { hasMentionToken } from '../shared/mention';
 import { parseCodeDropUris, parseUriList, MAX_DROPPED_FILES } from '../shared/drop-files';
 import { splitAttachments, MAX_ATTACH_FILE_BYTES, looksBinary, type AttachFileEntry } from '../shared/attach';
@@ -19,7 +19,7 @@ import { showToast } from './toast';
 import { ClipboardBridge } from './clipboard';
 import { transcriptSelectionText, rememberLiveTranscriptSelection, copyTargetText, clearTranscriptMark, installTranscriptMarkGuard } from './transcript-mark';
 import { buildTranscriptClipboardHtml } from './transcript-clipboard';
-import { buildDiffCard, buildToolCardHeader, buildMessageTree, buildToolApprovalCard, buildApplyPreviewCard, buildChangedFilesSection, buildConfigBanner, applyMemoryBadge, resetCodeBlockIds, buildModelItem, buildStreamingSkeleton, updateStreamingThinking, reconcileStreamingText, prepareMarkdown, setAvatarImages } from './render/messages';
+import { buildDiffCard, buildToolCardHeader, buildMessageTree, buildToolApprovalCard, buildApplyPreviewCard, buildChangedFilesSection, buildConfigBanner, applyMemoryBadge, buildReadOnlyBadgeHtml, resetCodeBlockIds, buildModelItem, buildStreamingSkeleton, updateStreamingThinking, reconcileStreamingText, prepareMarkdown, setAvatarImages } from './render/messages';
 
 declare function acquireVsCodeApi(): {
     postMessage(message: ClientMessage): void;
@@ -56,6 +56,10 @@ const state: {
     contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null };
     fileChanges: FileChangeInfo[];
     rollbackPoint: number | null;
+    /** ◀ ▶ timeline of the active tab's checkpoints (host-computed). */
+    checkpointNav?: CheckpointNavInfo;
+    /** Active tools their server declares read-only (MCP `readOnlyHint`). */
+    readOnlyTools: Set<string>;
     availableModels: any[];
     recentModels: { provider: string; id: string; name?: string }[];
     tabs: TabInfo[];
@@ -101,6 +105,7 @@ const state: {
     recentModels: [],
     fileChanges: [],
     rollbackPoint: null,
+    readOnlyTools: new Set<string>(),
     tabs: [],
     activeTabId: '',
     skills: [],
@@ -262,8 +267,157 @@ window.addEventListener('message', (event) => {
     handleMessage(event.data as ServerMessage);
 });
 
+/** Put the caret in the composer. Used by the host's `Pi: Focus Chat` command
+ *  (palette / keybinding / editor-title icon) — an explicit request to type,
+ *  unlike a bare panel reveal. */
+function focusComposer(): void {
+    const input = document.getElementById('input') as HTMLTextAreaElement | null;
+    if (!input) return;
+    input.focus();
+    // The host focuses this view and posts the command back-to-back. If the
+    // document has not received focus yet, take it as soon as it does (and
+    // only then — the listener is dropped if nothing arrives).
+    if (document.hasFocus()) return;
+    const take = (): void => input.focus();
+    window.addEventListener('focus', take, { once: true });
+    window.setTimeout(() => window.removeEventListener('focus', take), 3000);
+}
+
+/** Compact view: keep the prompts and answers, fold tool calls and other
+ *  in-progress activity away (each card stays one click away). Driven by the
+ *  header button and by the host's `Pi: Toggle Focus View` command. */
+function setFocusView(next: boolean): void {
+    focusView = next;
+    vscode.setState({ ...(vscode.getState() ?? {}), focusView });
+    document.getElementById('btn-focus-view')?.setAttribute('aria-pressed', String(focusView));
+    const streaming = document.getElementById('streaming-message');
+    if (streaming) {
+        if (focusView) {
+            streaming.querySelectorAll<HTMLElement>(':scope > .tool-card, :scope > .diff-card, :scope > .tool-card-wrapper').forEach(node => {
+                const nextSibling = node.nextSibling;
+                streaming.insertBefore(foldActivity(node), nextSibling);
+            });
+        } else {
+            streaming.querySelectorAll<HTMLElement>(':scope > .focus-activity').forEach(wrapper => wrapper.replaceWith(...Array.from(wrapper.children).slice(1)));
+        }
+    }
+    if (focusView) document.querySelectorAll<HTMLDetailsElement>('.thinking-block[open]').forEach(block => { block.open = false; });
+    void updateMessages(true);
+}
+
+/** Host-initiated UI actions (view/title menus, panel-scoped keybindings). */
+function runUiCommand(command: UiCommand, args?: UiCommandArgs): void {
+    switch (command) {
+        case 'focusComposer':
+            focusComposer();
+            break;
+        case 'sessions':
+            openSessionList();
+            break;
+        case 'toggleFocusView':
+            setFocusView(!focusView);
+            break;
+        case 'switchTab':
+            switchTabFromShortcut(args);
+            break;
+        case 'cycleThinking':
+            cycleThinkingLevel(typeof args?.delta === 'number' ? args.delta : 1);
+            break;
+        case 'slashMenu':
+            openCommandMenu();
+            break;
+        case 'insertText':
+            if (typeof args?.text === 'string' && args.text) insertComposerText(args.text);
+            break;
+    }
+}
+
+/** "Add to chat" entry points (current file, terminal output, a file's diff, a
+ *  problem) put context into the composer at the caret; the user adds the
+ *  question and sends. Whitespace-safe on both sides of the insertion. */
+function insertComposerText(text: string): void {
+    const input = document.getElementById('input') as HTMLTextAreaElement | null;
+    if (!input || input.disabled) return;
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? start;
+    const before = input.value.slice(0, start);
+    const after = input.value.slice(end);
+    const lead = before !== '' && !/\s$/.test(before) ? ' ' : '';
+    const tail = after !== '' && !/^\s/.test(after) ? ' ' : '';
+    const insert = lead + text + tail;
+    input.value = before + insert + after;
+    const pos = start + insert.length;
+    input.setSelectionRange(pos, pos);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    input.focus();
+}
+
+/** Ctrl/Cmd+1…9 (absolute) and Ctrl/Cmd+Alt+←→ (relative, wrapping) while the
+ *  panel has focus. Resolved here because only the panel holds the tab list;
+ *  the host relays the keybinding's args. */
+function switchTabFromShortcut(args?: UiCommandArgs): void {
+    const tabs = state.tabs;
+    if (tabs.length < 2) return;
+    const current = Math.max(0, tabs.findIndex((tab) => tab.isActive));
+    let target: number | undefined;
+    if (typeof args?.index === 'number') {
+        target = args.index >= 0 && args.index < tabs.length ? args.index : undefined;
+    } else if (typeof args?.delta === 'number') {
+        target = (current + args.delta + tabs.length) % tabs.length;
+    }
+    if (target === undefined || target === current) return;
+    vscode.postMessage({ type: 'switchTab', tabId: tabs[target].id });
+}
+
+/** Level requested by the last Ctrl+. press, not yet echoed by the host. */
+let pendingThinkingLevel: string | null = null;
+let pendingThinkingAt = 0;
+
+/** Ctrl/Cmd+. (down) / Ctrl/Cmd+Shift+. (up): step through the model's
+ *  thinking levels the way the model picker lists them. */
+function cycleThinkingLevel(delta: number): void {
+    const levels = state.supportsThinking ? state.availableThinkingLevels ?? [] : [];
+    if (levels.length < 2) return;
+    // The host confirms a change asynchronously (modelChanged). Until then,
+    // step from the level just requested so repeated presses keep moving.
+    if (pendingThinkingLevel !== null && (state.thinkingLevel === pendingThinkingLevel || Date.now() - pendingThinkingAt > 3000)) {
+        pendingThinkingLevel = null;
+    }
+    const current = Math.max(0, levels.indexOf(pendingThinkingLevel ?? state.thinkingLevel ?? ''));
+    const next = levels[(current + delta + levels.length) % levels.length];
+    if (next === state.thinkingLevel && pendingThinkingLevel === null) return;
+    pendingThinkingLevel = next;
+    pendingThinkingAt = Date.now();
+    vscode.postMessage({ type: 'setThinkingLevel', level: next });
+    // Confirm the new level the way the palette command does — but without
+    // showNotice's scroll-to-bottom, which would yank the transcript.
+    showToast({ containerId: activeToastContainerId(), className: 'notice-toast', message: t('command.thinkingChanged', { level: thinkingLevelLabel(next) }), durationMs: 1800 });
+}
+
+/** Ctrl/Cmd+K: the slash-command / skill menu. Opens on an empty composer;
+ *  with a draft it just puts the caret there (the menu keys off a leading "/"). */
+function openCommandMenu(): void {
+    const input = document.getElementById('input') as HTMLTextAreaElement | null;
+    if (!input || input.disabled) return;
+    input.focus();
+    if (input.value !== '') return;
+    input.value = '/';
+    input.setSelectionRange(1, 1);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
 function handleMessage(msg: ServerMessage): void {
     switch (msg.type) {
+        case 'themeKindChanged':
+            document.documentElement.dataset.vscodeThemeKind = msg.kind;
+            break;
+        case 'composerSettingsChanged':
+            sendKey = msg.sendKey;
+            followUpDelivery = msg.followUpDelivery;
+            break;
+        case 'uiCommand':
+            runUiCommand(msg.command, msg.args);
+            break;
         case 'sessionTree':
             if (msg.tabId === state.activeTabId) { treeEntries = msg.entries; treeOpen = true; renderSessionTree(); }
             break;
@@ -666,6 +820,8 @@ function applyStateSync(s: SerializedAgentState): void {
     state.contextUsage = s.contextUsage;
     state.fileChanges = s.fileChanges ?? [];
     state.rollbackPoint = s.rollbackPoint ?? null;
+    state.checkpointNav = s.checkpointNav;
+    state.readOnlyTools = new Set(s.readOnlyTools ?? []);
     state.tabs = s.tabs ?? [];
     state.activeTabId = s.activeTabId ?? '';
     state.streamingText = s.streamingText ?? '';
@@ -1020,6 +1176,8 @@ function render(): void {
     queuedSection.className = 'queued-section';
     queuedSection.id = 'queued-section';
     queuedSection.style.display = 'none';
+    // The user's expand/collapse choice lasts for the current queue only.
+    queuedSection.addEventListener('toggle', () => { queueUserOpen = queuedSection.open; });
     inputContainer.appendChild(queuedSection);
     const slashMenu = el('div', 'slash-menu');
     slashMenu.id = 'slash-menu';
@@ -1083,6 +1241,87 @@ function render(): void {
     if (treeOpen) renderSessionTree();
     updateNativeUi();
     scrollToBottom();
+}
+
+// ── Composer key behavior (pi-agent.sendKey / pi-agent.followUpDelivery) ──
+let sendKey: ComposerSendMode = 'enter';
+let followUpDelivery: FollowUpDelivery = 'steer';
+
+/** Whether this Enter press sends the draft. In "enter" mode it always does;
+ *  in "modEnter" only with Ctrl/Cmd; in "smart" mode Enter sends a one-line
+ *  draft and the modifier is what sends once the draft has several lines. */
+function enterSends(mod: boolean): boolean {
+    if (sendKey === 'modEnter') return mod;
+    if (sendKey === 'smart') return mod || !(composerText().includes('\n'));
+    return true;
+}
+
+function composerText(): string {
+    return (document.getElementById('input') as HTMLTextAreaElement | null)?.value ?? '';
+}
+
+// ── Empty-session starters ─────────────────────────────────────────────
+// The welcome screen offers one-click starts derived from live editor state
+// (active file, selection). The builders live in render/messages.ts; this is
+// the state read, the click, and the in-place refresh when that state moves.
+
+function welcomeStarters(): WelcomeStarters {
+    // The chip shows the file name; the prompt (runStarter) carries the full path.
+    const label = editorFileDisplayPath ?? editorFilePath;
+    return {
+        fileLabel: label ? (label.split('/').pop() || label) : undefined,
+        hasSelection: state.selection != null,
+    };
+}
+
+/** A click sends at once: like the suggestion chips of Copilot / ChatGPT, a
+ *  starter is a request, not a template. The file starter names the path the
+ *  same quoted way the composer's "add current file" chip does. */
+function runStarter(kind: string): void {
+    const input = document.getElementById('input') as HTMLTextAreaElement | null;
+    if (!input || input.disabled) return;
+    const quotedFile = editorFilePath ? `"${editorFilePath.replace(/"/g, '\\"')}"` : undefined;
+    let prompt: string | undefined;
+    if (kind === 'explainFile' && quotedFile) {
+        prompt = `${t('welcome.start.explainFile.prompt')}\n\n${quotedFile}`;
+    } else if (kind === 'useSelection') {
+        // Plain text on purpose: the host attaches the editor selection to a
+        // mention-free prompt (Copilot-style, one shot).
+        prompt = t('welcome.start.useSelection.prompt');
+    } else if (kind === 'findTodos') {
+        prompt = t('welcome.start.findTodos.prompt');
+    } else if (kind === 'overview') {
+        prompt = t('welcome.start.overview.prompt');
+    }
+    if (!prompt) return;
+    // A starter is a one-click start for an *empty* composer. With a draft (or
+    // pending attachments) already in it, sending would replace the user's
+    // words and ship their attachments unasked: add to the draft instead.
+    const hasDraft = input.value.trim() !== '' || state.pendingImages.length > 0 || state.pendingAttachments.length > 0;
+    if (hasDraft) {
+        insertComposerText(prompt);
+        return;
+    }
+    input.value = prompt;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    sendMessage();
+}
+
+function bindWelcomeStarters(root: ParentNode = document): void {
+    root.querySelectorAll<HTMLElement>('.w-starter').forEach((btn) => {
+        btn.addEventListener('click', () => runStarter(btn.dataset.starter ?? ''));
+    });
+}
+
+/** The editor file / selection changed while the welcome screen is up: swap
+ *  the starter group only, and only when the offered set actually changed. */
+function refreshWelcomeStarters(): void {
+    const host = document.querySelector<HTMLElement>('.welcome .w-starters');
+    if (!host) return;
+    const next = buildWelcomeStarters(welcomeStarters());
+    if (next.dataset.key === host.dataset.key) return;
+    host.replaceWith(next);
+    bindWelcomeStarters(next);
 }
 
 // ── Message tree render input tracking ──
@@ -1181,12 +1420,15 @@ async function updateMessages(force = false): Promise<void> {
         imageCache: state.imageCache,
         rollbackPoint: state.rollbackPoint,
         approvalTraces: state.approvalTraces,
+        readOnlyTools: state.readOnlyTools,
+        welcome: welcomeStarters(),
     });
     for (const node of nodes) {
         container.insertBefore(focusView && node.classList.contains('tool-card-wrapper') ? foldActivity(node) : node, streamingEl!);
     }
     if (savedScrollTop !== null) container.scrollTop = savedScrollTop;
 
+    bindWelcomeStarters();
     bindCopyButtons();
     bindCodeBlockActions();
     bindMessageCopyButtons();
@@ -1212,12 +1454,17 @@ function updateTabs(): void {
     tabStrip.innerHTML = '';
 
     for (const tab of state.tabs) {
-        const tabEl = el('div', `tab${tab.isActive ? ' tab-active' : ''}${tab.isStreaming ? ' tab-streaming' : ''}`);
+        const tabEl = el('div', `tab${tab.isActive ? ' tab-active' : ''}${tab.isStreaming ? ' tab-streaming' : ''}${tab.needsAttention && !tab.isActive ? ' tab-attention' : ''}`);
         tabEl.dataset.tabId = tab.id;
 
         const icon = el('span', 'tab-icon');
         if (tab.isStreaming) {
             icon.innerHTML = '<span class="tab-spinner"></span>';
+        } else if (tab.needsAttention && !tab.isActive) {
+            // A dialog, approval or compaction prompt waits on this background
+            // tab — the amber marker VS Code's Agents window uses for the same.
+            icon.innerHTML = '<span class="codicon codicon-bell-dot codicon-sm"></span>';
+            tabEl.title = t('header.tabNeedsAttention');
         } else if (tab.hasNotification) {
             icon.innerHTML = `<span class="codicon codicon-bell codicon-sm"></span>`;
         } else {
@@ -1245,6 +1492,98 @@ function updateTabs(): void {
     }
 
     bindTabEvents();
+    fitTabs();
+}
+
+/** A narrow side bar cannot show every session tab with a readable label.
+ *  Keep the active tab and as many others as fit, and fold the rest behind a
+ *  "+N" button that lists them (the browser tab-search affordance). Re-run on
+ *  resize because "fits" is a width. */
+function fitTabs(): void {
+    const strip = document.querySelector<HTMLElement>('.tab-strip');
+    if (!strip) return;
+    closeTabOverflowMenu();
+    strip.querySelector('.tab-overflow')?.remove();
+    const tabs = Array.from(strip.querySelectorAll<HTMLElement>('.tab'));
+    for (const tab of tabs) tab.hidden = false;
+    if (tabs.length < 2 || strip.clientWidth === 0) return; // no layout engine (tests): nothing to fit
+    if (strip.scrollWidth <= strip.clientWidth + 1) return;
+
+    const reserve = 44; // room for the "+N" button
+    let hidden = 0;
+    for (const tab of [...tabs].reverse()) {
+        if (tab.classList.contains('tab-active')) continue;
+        if (tabs.length - hidden <= 1) break; // never fold every tab away
+        tab.hidden = true;
+        hidden++;
+        if (strip.scrollWidth <= strip.clientWidth - reserve) break;
+    }
+    if (hidden === 0) return;
+
+    const more = el('button', 'tab-overflow tab') as HTMLButtonElement;
+    more.type = 'button';
+    more.innerHTML = `<span class="codicon codicon-ellipsis" aria-hidden="true"></span><span class="tab-overflow-count">${hidden}</span>`;
+    more.title = t('header.moreTabs', { n: hidden });
+    more.setAttribute('aria-label', more.title);
+    more.setAttribute('aria-haspopup', 'menu');
+    more.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openTabOverflowMenu(more, tabs.filter((tab) => tab.hidden));
+    });
+    strip.appendChild(more);
+    strip.querySelector('.tab-active')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+}
+
+let closeTabOverflowMenu = (): void => {};
+
+/** Lists the folded tabs under the "+N" button. Appended to #app rather than
+ *  the strip, whose horizontal scrolling would clip a dropdown. */
+function openTabOverflowMenu(anchor: HTMLElement, tabs: HTMLElement[]): void {
+    closeTabOverflowMenu();
+    if (tabs.length === 0) return;
+    const app = document.getElementById('app');
+    if (!app) return;
+    const menu = el('div', 'tab-overflow-menu');
+    menu.setAttribute('role', 'menu');
+    for (const tab of tabs) {
+        const item = el('button', 'tab-overflow-item') as HTMLButtonElement;
+        item.type = 'button';
+        item.setAttribute('role', 'menuitem');
+        const name = tab.querySelector('.tab-name')?.textContent ?? '';
+        item.innerHTML = `<span class="tab-icon">${tab.querySelector('.tab-icon')?.innerHTML ?? ''}</span><span class="tab-name">${escHtml(name)}</span>`;
+        const tabId = tab.dataset.tabId ?? '';
+        item.addEventListener('click', () => {
+            closeTabOverflowMenu();
+            vscode.postMessage({ type: 'switchTab', tabId });
+        });
+        menu.appendChild(item);
+    }
+    app.appendChild(menu);
+    const rect = anchor.getBoundingClientRect();
+    const appRect = app.getBoundingClientRect();
+    menu.style.top = `${rect.bottom - appRect.top + 4}px`;
+    menu.style.right = `${Math.max(0, appRect.right - rect.right)}px`;
+    const onKey = (e: KeyboardEvent): void => {
+        if (e.key === 'Escape') { e.stopPropagation(); closeTabOverflowMenu(); anchor.focus(); }
+    };
+    const onPointer = (e: MouseEvent): void => {
+        if (menu.contains(e.target as Node) || anchor.contains(e.target as Node)) return;
+        closeTabOverflowMenu();
+    };
+    document.addEventListener('keydown', onKey, true);
+    document.addEventListener('mousedown', onPointer, true);
+    menu.addEventListener('focusout', () => {
+        // Leaving the menu dismisses it, like a native dropdown.
+        queueMicrotask(() => {
+            if (!menu.contains(document.activeElement) && !anchor.contains(document.activeElement)) closeTabOverflowMenu();
+        });
+    });
+    closeTabOverflowMenu = (): void => {
+        document.removeEventListener('keydown', onKey, true);
+        document.removeEventListener('mousedown', onPointer, true);
+        menu.remove();
+    };
+    menu.querySelector<HTMLElement>('.tab-overflow-item')?.focus();
 }
 
 function updateStatusChip(): void {
@@ -1253,6 +1592,9 @@ function updateStatusChip(): void {
     const cfg = state.config;
     const ok = cfg?.status === 'ok';
     chip.classList.toggle('status-ok', ok);
+    // "Ready" is the non-event; only a missing/partial config deserves a
+    // permanent chip once the view title bar carries the panel's name.
+    chip.classList.toggle('status-issue', cfg !== undefined && !ok);
     const label = chip.querySelector('.status-label');
     if (!label) return;
     if (!cfg) {
@@ -1368,7 +1710,7 @@ function updateInputArea(): void {
         if (tokensK !== null && pct !== null) {
             return `<span class="meter" title="${escAttr(t('input.contextTooltip', { tokens: tokensK, window: windowK, percent: pct }))}">
                 <span class="meter-track"><span class="meter-fill" style="width:${pct}%"></span></span>
-                <span class="meter-label">${escHtml(tokensK)} / ${escHtml(windowK)} &middot; ${pct}%</span>
+                <span class="meter-label"><span class="meter-detail">${escHtml(tokensK)} / ${escHtml(windowK)} &middot; </span><span class="meter-percent">${pct}%</span></span>
             </span>`;
         }
         return `<span class="footer-context" title="${escAttr(t('input.contextWindowTooltip', { window: windowK }))}">${escHtml(windowK)}</span>`;
@@ -1385,11 +1727,12 @@ function updateInputArea(): void {
             ${buildWarmChipHtml()}
         </div>
         <div class="cstrip-right">
-        ${state.isStreaming ? `<button id="btn-abort" class="abort-btn" title="${escHtml(t('input.stop'))}">&#9632; ${escHtml(t('input.stop'))}</button>` : ''}
+        ${state.isStreaming ? `<button id="btn-abort" class="abort-btn" title="${escHtml(t('input.stop'))}" aria-label="${escAttr(t('input.stop'))}">&#9632;<span class="abort-label">${escHtml(t('input.stop'))}</span></button>` : ''}
         ${attachBtnHtml}
         <button id="btn-send" class="send-btn" title="${escHtml(state.isStreaming ? t('input.steer') : t('input.send'))}" aria-label="${escAttr(state.isStreaming ? t('input.steer') : t('input.send'))}"><span class="codicon codicon-send" aria-hidden="true"></span></button>
         </div>
     `;
+    fitFooterModel();
 
     // Rebind the dynamic footer elements
     const sendBtn = document.getElementById('btn-send');
@@ -1421,6 +1764,9 @@ function updateInputArea(): void {
 let queuedEditingIndex = -1;
 
 let lastQueuedKey = '';
+/** null: follow the default (folded) for a fresh queue; true/false: the user's last choice for the current queue. */
+let queueUserOpen: boolean | null = null;
+let lastQueuedCount = 0;
 
 function updateQueuedMessageBanner(): void {
     const section = document.getElementById('queued-section') as HTMLDetailsElement | null;
@@ -1431,11 +1777,17 @@ function updateQueuedMessageBanner(): void {
         section.innerHTML = '';
         queuedEditingIndex = -1;
         lastQueuedKey = '';
+        queueUserOpen = null;
+        lastQueuedCount = 0;
         return;
     }
 
     section.style.display = '';
-    section.open = true;
+    // One summary line unless the user opened this queue: the list is for
+    // editing, and a permanently open list cost ~100px under the composer.
+    section.open = queueUserOpen === true;
+    const grew = state.queuedMessages.length > lastQueuedCount;
+    lastQueuedCount = state.queuedMessages.length;
 
     // A rebuild while the user is typing would recreate the edit input from
     // the ORIGINAL queued text. Patch the row list only when something else
@@ -1463,9 +1815,10 @@ function updateQueuedMessageBanner(): void {
     const kindLabel = (kind: QueuedMessage['kind']) =>
         `<span class="queued-item-kind queued-item-kind-${kind}">${escHtml(t(kind === 'steer' ? 'queue.kindSteer' : 'queue.kindFollowUp'))}</span>`;
     section.innerHTML = `
-        <summary class="queued-summary">
+        <summary class="queued-summary" title="${escAttr(t('queue.summaryTitle'))}">
             <span class="queued-chevron codicon codicon-chevron-right codicon-xs"></span>
             <span class="queued-count">${escHtml(t('queue.count', { n: count }))}</span>
+            <span class="queued-preview">${escHtml(state.queuedMessages[0].text)}</span>
         </summary>
         <div class="queued-list">
             ${state.queuedMessages.map((msg, i) => {
@@ -1490,6 +1843,17 @@ function updateQueuedMessageBanner(): void {
     `;
 
     bindQueuedItemEvents(section);
+    // A message joining a folded queue must not land silently: blink the
+    // summary once so the row is noticed without being forced open.
+    if (grew && !section.open) {
+        const summary = section.querySelector<HTMLElement>('.queued-summary');
+        if (summary) {
+            summary.classList.remove('queued-summary-flash');
+            void summary.offsetWidth; // restart the animation
+            summary.classList.add('queued-summary-flash');
+            summary.addEventListener('animationend', () => summary.classList.remove('queued-summary-flash'), { once: true });
+        }
+    }
 
     if (draft && draft.index === queuedEditingIndex) {
         const restored = section.querySelector<HTMLInputElement>(`.queued-edit-input[data-index="${draft.index}"]`);
@@ -1662,6 +2026,8 @@ function changedFilesKey(): string {
     return JSON.stringify([
         state.fileChanges.length,
         state.rollbackPoint,
+        state.checkpointNav?.position ?? null,
+        state.checkpointNav?.total ?? null,
         // Identity of the newest entry plus its status catches in-place
         // mutation without hashing every change on every frame.
         state.fileChanges.at(-1)?.filePath ?? '',
@@ -1678,7 +2044,10 @@ function updateChangedFiles(): void {
     const existing = document.getElementById('changed-files-bar') as HTMLDetailsElement | null;
     const wasOpen = existing?.open ?? false;
 
-    if (state.fileChanges.length === 0) {
+    // With every change suspended (stepped back to the first checkpoint) the
+    // list is empty, but the bar must stay so ▶ stays reachable.
+    const hasTimeline = (state.checkpointNav?.total ?? 0) > 0;
+    if (state.fileChanges.length === 0 && !hasTimeline) {
         existing?.remove();
         lastChangedFilesKey = '';
         lastChangedFilesEl = null;
@@ -1689,7 +2058,7 @@ function updateChangedFiles(): void {
     if (existing && key === lastChangedFilesKey && existing === lastChangedFilesEl) return;
     lastChangedFilesKey = key;
 
-    const newSection = buildChangedFilesSection(state.fileChanges, state.rollbackPoint);
+    const newSection = buildChangedFilesSection(state.fileChanges, state.rollbackPoint, state.checkpointNav);
     if (wasOpen) {
         (newSection as HTMLDetailsElement).open = true;
     }
@@ -1730,6 +2099,16 @@ function updateChangedFiles(): void {
             message: t('files.redoConfirm'),
         });
     });
+
+    // Stepping keeps every undone turn suspended (the opposite step brings it
+    // back), so unlike Undo / Redo it needs no confirmation dialog.
+    for (const [id, direction] of [['btn-cp-prev', 'prev'], ['btn-cp-next', 'next']] as const) {
+        document.getElementById(id)?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            vscode.postMessage({ type: 'stepCheckpoint', direction });
+        });
+    }
 
     const reviewBtn = document.getElementById('btn-review-all');
     reviewBtn?.addEventListener('click', (e) => {
@@ -1951,6 +2330,7 @@ function renderToolStart(event: any): void {
         event.toolName,
         getToolLabel(event.toolName, parsedArgs),
         `<span class="tool-status running">${escHtml(t('tool.running'))}</span>`,
+        state.readOnlyTools.has(event.toolName) ? buildReadOnlyBadgeHtml() : '',
     ));
 
     container.appendChild(focusView && container.id === 'streaming-message' ? foldActivity(card) : card);
@@ -2056,7 +2436,7 @@ function renderToolApprovalCard(pending: ToolCallPendingInfo): void {
         state.pendingApprovals.push(pending);
     }
 
-    const card = buildToolApprovalCard(pending);
+    const card = buildToolApprovalCard(pending, { readOnly: state.readOnlyTools.has(pending.toolName) });
 
     container.appendChild(card);
     bindApprovalButtons();
@@ -2358,11 +2738,21 @@ function closeModelPicker(): void {
     if (open) document.querySelector<HTMLElement>('.footer-model')?.focus();
 }
 
+/** The model chip shows the full name whenever it fits. In a narrow side
+ *  bar it falls back to the name without its vendor word ("Claude Sonnet 4.5"
+ *  → "Sonnet 4.5") rather than an ellipsis; the tooltip and accessible name
+ *  always carry the full name. Re-run on resize because "fits" is a width. */
+function fitFooterModel(): void {
+    const el = document.querySelector<HTMLElement>('.footer-model');
+    if (!el) return;
+    const full = state.model?.name ?? state.model?.id ?? '';
+    el.textContent = full;
+    if (el.scrollWidth <= el.clientWidth + 1) return;
+    el.textContent = shortenModelName(full);
+}
+
 function updateFooterModel(): void {
-    const el = document.querySelector('.footer-model');
-    if (el) {
-        el.textContent = state.model?.name ?? state.model?.id ?? '';
-    }
+    fitFooterModel();
 }
 
 // ── Session list ──
@@ -2722,17 +3112,19 @@ function bindStableEvents(): void {
             }
         }
 
-        if (e.key === 'Enter' && !e.shiftKey) {
-            e.preventDefault();
+        if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+            const mod = e.ctrlKey || e.metaKey;
             if (state.isStreaming) {
+                e.preventDefault();
                 if (editingTurn !== null) {
                     showError(t('edit.blockedStreaming'), ERROR_HINT_MS);
                     return;
                 }
-                // CLI parity: Enter steers the run in flight, Ctrl/Cmd+Enter
-                // defers the message to the end of it.
-                sendWhileStreaming(e.ctrlKey || e.metaKey);
-            } else {
+                // Enter follows pi-agent.followUpDelivery (steer by default, as
+                // in the Pi CLI); the modifier picks the other one for this message.
+                sendWhileStreaming(mod ? followUpDelivery === 'steer' : followUpDelivery === 'queue');
+            } else if (enterSends(mod)) {
+                e.preventDefault();
                 sendMessage();
             }
         }
@@ -2762,24 +3154,7 @@ function bindStableEvents(): void {
     newTabBtn?.addEventListener('click', () => vscode.postMessage({ type: 'createTab' }));
     sessionsBtn?.addEventListener('click', () => openSessionList());
     settingsBtn?.addEventListener('click', () => vscode.postMessage({ type: 'openSettings' }));
-    focusBtn?.addEventListener('click', () => {
-        focusView = !focusView;
-        vscode.setState({ ...(vscode.getState() ?? {}), focusView });
-        focusBtn.setAttribute('aria-pressed', String(focusView));
-        const streaming = document.getElementById('streaming-message');
-        if (streaming) {
-            if (focusView) {
-                streaming.querySelectorAll<HTMLElement>(':scope > .tool-card, :scope > .diff-card, :scope > .tool-card-wrapper').forEach(node => {
-                    const next = node.nextSibling;
-                    streaming.insertBefore(foldActivity(node), next);
-                });
-            } else {
-                streaming.querySelectorAll<HTMLElement>(':scope > .focus-activity').forEach(wrapper => wrapper.replaceWith(...Array.from(wrapper.children).slice(1)));
-            }
-        }
-        if (focusView) document.querySelectorAll<HTMLDetailsElement>('.thinking-block[open]').forEach(block => { block.open = false; });
-        void updateMessages(true);
-    });
+    focusBtn?.addEventListener('click', () => setFocusView(!focusView));
 
     input?.addEventListener('paste', (e) => {
         const items = Array.from(e.clipboardData?.items ?? []);
@@ -3391,6 +3766,7 @@ function updateEditorFileChip(): void {
     chip.querySelector('button')?.addEventListener('click', () => {
         if (editorFilePath) insertDroppedPathAtCursor(editorFilePath);
     });
+    refreshWelcomeStarters();
 }
 
 function updateSelectionChip(): void {
@@ -3413,6 +3789,7 @@ function updateSelectionChip(): void {
     chip.querySelector('.selection-chip-close')?.addEventListener('click', () => {
         vscode.postMessage({ type: 'dismissSelection' });
     });
+    refreshWelcomeStarters();
 }
 
 // ── Conversation quote (text marked inside the transcript) ──
@@ -3913,7 +4290,7 @@ function renderSlashMenu(menu: HTMLElement): void {
     menu.innerHTML = slashMenuItems.map((item, i) => {
         const active = i === slashMenuIndex ? ' slash-item-active' : '';
         const desc = item.description
-            ? `<span class="slash-item-desc">${escHtml(item.description)}</span>`
+            ? `<span class="slash-item-desc" title="${escAttr(item.description)}">${escHtml(item.description)}</span>`
             : '';
         return `<div class="slash-item${active}" data-index="${i}">
             <span class="slash-item-name">${escHtml(item.label ?? `/${item.name}`)}</span>
@@ -4266,3 +4643,15 @@ render();
 historyReplacePending = { from: state.sessionId, rewrite: true };
 vscode.postMessage({ type: 'getState' });
 vscode.postMessage({ type: 'getSkills' });
+// The model list carries the thinking levels; without it the panel-scoped
+// Ctrl/Cmd+. shortcut had nothing to cycle until the model picker was opened once.
+vscode.postMessage({ type: 'getModels' });
+// Keyboard context: the host scopes panel-only keybindings (new chat, Esc to
+// stop, …) on `pi-agent.chatFocused`. Only real focus events flip it, so the
+// context can never claim the panel while an editor has focus.
+const reportFocus = (): void => {
+    vscode.postMessage({ type: 'chatFocusChanged', focused: document.hasFocus() });
+};
+window.addEventListener('focus', reportFocus);
+window.addEventListener('blur', reportFocus);
+window.addEventListener('resize', () => { fitFooterModel(); fitTabs(); });

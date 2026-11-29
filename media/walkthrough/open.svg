@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Editor frame -->
+  <rect x="24" y="28" width="200" height="124" rx="6" stroke="#8b949e" stroke-width="1.5"/>
+  <line x1="24" y1="50" x2="224" y2="50" stroke="#8b949e" stroke-width="1.5"/>
+  <!-- Title-bar icon: the entry point -->
+  <circle cx="208" cy="39" r="9" stroke="#3794ff" stroke-width="2"/>
+  <path d="M203.5 37.5 H212.5 M206 37.5 V44 M210 37.5 V41.5 Q210 44 212.5 44" stroke="#3794ff" stroke-width="1.6"/>
+  <!-- Code lines -->
+  <g stroke="#6e7681" stroke-width="2">
+    <line x1="38" y1="68" x2="112" y2="68"/>
+    <line x1="50" y1="82" x2="150" y2="82"/>
+    <line x1="50" y1="96" x2="128" y2="96"/>
+    <line x1="62" y1="110" x2="170" y2="110"/>
+    <line x1="50" y1="124" x2="104" y2="124"/>
+    <line x1="38" y1="138" x2="86" y2="138"/>
+  </g>
+  <!-- Side panel -->
+  <rect x="240" y="28" width="64" height="124" rx="6" stroke="#8b949e" stroke-width="1.5"/>
+  <path d="M256 41 H268 M259.5 41 V51 M264.5 41 V47 Q264.5 51 268 51" stroke="#3794ff" stroke-width="1.6"/>
+  <!-- Conversation -->
+  <rect x="250" y="62" width="40" height="8" rx="4" fill="#3794ff" stroke="none" opacity=".85"/>
+  <rect x="250" y="78" width="44" height="22" rx="4" stroke="#6e7681" stroke-width="1.5"/>
+  <rect x="250" y="134" width="44" height="11" rx="3" stroke="#6e7681" stroke-width="1.5"/>
+  <!-- Pointer -->
+  <path d="M236 70 L222 50 L230 58 Z" stroke="#8b949e" stroke-width="1.5"/>
+</svg>

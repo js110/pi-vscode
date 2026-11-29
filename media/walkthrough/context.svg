@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Editor -->
+  <rect x="24" y="28" width="176" height="124" rx="6" stroke="#8b949e" stroke-width="1.5"/>
+  <g stroke="#6e7681" stroke-width="2">
+    <line x1="40" y1="54" x2="120" y2="54"/>
+    <line x1="52" y1="72" x2="150" y2="72"/>
+    <line x1="52" y1="90" x2="150" y2="90"/>
+    <line x1="52" y1="108" x2="132" y2="108"/>
+    <line x1="40" y1="126" x2="96" y2="126"/>
+  </g>
+  <!-- Selection -->
+  <rect x="48" y="64" width="108" height="34" rx="3" fill="#3794ff" stroke="none" opacity=".22"/>
+  <!-- Side panel -->
+  <rect x="226" y="28" width="78" height="124" rx="6" stroke="#8b949e" stroke-width="1.5"/>
+  <path d="M242 41 H254 M245.5 41 V51 M250.5 41 V47 Q250.5 51 254 51" stroke="#3794ff" stroke-width="1.6"/>
+  <!-- Composer with an attached selection chip -->
+  <rect x="236" y="112" width="58" height="28" rx="4" stroke="#6e7681" stroke-width="1.5"/>
+  <rect x="240" y="116" width="30" height="8" rx="4" stroke="#3794ff" stroke-width="1.4"/>
+  <line x1="240" y1="133" x2="272" y2="133" stroke="#6e7681" stroke-width="1.5"/>
+  <!-- Selection flows into the prompt -->
+  <path d="M160 98 C 190 128, 196 126, 232 126" stroke="#3794ff" stroke-width="1.8"/>
+  <path d="M226 120 L234 126 L226 131" stroke="#3794ff" stroke-width="1.8"/>
+</svg>

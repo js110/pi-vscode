@@ -1,0 +1,16 @@
+{
+  "pi.walkthrough.title": "Pi Agent 入门",
+  "pi.walkthrough.description": "让 Pi 编码智能体在你的代码旁工作：带完整项目上下文对话、审阅每一处修改、每一步都由你掌控。",
+  "pi.walkthrough.step.open.title": "打开 Pi 面板",
+  "pi.walkthrough.step.open.description": "Pi 就在你的编辑器旁边。点击**编辑器标题栏右上角的 π 图标**，或运行 [Pi: Focus Chat](command:pi-agent.focusChat)。在编辑器以外的地方按 `Ctrl+Shift+L` 可随时跳到面板，再按一次回到编辑器。\n想放到左侧？把 **Pi: Panel Location** 设为活动栏即可。",
+  "pi.walkthrough.step.open.alt": "代码编辑器右侧打开着 Pi 面板，编辑器标题栏指向它",
+  "pi.walkthrough.step.model.title": "登录并选择模型",
+  "pi.walkthrough.step.model.description": "Pi 读取它自己的配置（`~/.pi/agent`），所以用 `pi` 命令行登录过就能直接用。在输入框里键入 `/login` 添加 provider，然后在输入框下方的模型芯片里选模型。你配置过的所有 provider 和模型都在那个列表里。",
+  "pi.walkthrough.step.model.alt": "输入框下方的模型芯片上方展开的模型列表",
+  "pi.walkthrough.step.context.title": "把代码带进对话",
+  "pi.walkthrough.step.context.description": "在编辑器里选中代码，它会随你的下一条消息一起发送。键入 `@` 引用文件和符号，可以直接粘贴截图，也可以在资源管理器里右键文件选择**发送文件到 Pi**。键入 `/` 查看命令和技能。",
+  "pi.walkthrough.step.context.alt": "编辑器中的选区流入 Pi 的输入框",
+  "pi.walkthrough.step.control.title": "一切由你掌控",
+  "pi.walkthrough.step.control.description": "没有你的同意，什么都不会执行。每次工具调用都在面板内审批，也可以为本次会话记住决定。每处修改都在原生 diff 中打开，**◀ ▶** 检查点步进器可以整轮回滚或重做。",
+  "pi.walkthrough.step.control.alt": "一条带批准和拒绝按钮的工具调用，下方是 diff 和检查点步进器"
+}

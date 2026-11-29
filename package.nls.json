@@ -1,0 +1,16 @@
+{
+  "pi.walkthrough.title": "Get started with Pi Agent",
+  "pi.walkthrough.description": "Run the Pi coding agent next to your code: chat with full project context, review every edit, and keep each change under your control.",
+  "pi.walkthrough.step.open.title": "Open the Pi panel",
+  "pi.walkthrough.step.open.description": "Pi lives beside your editor. Click the **π icon in the editor title bar** (top right) or run [Pi: Focus Chat](command:pi-agent.focusChat). `Ctrl+Shift+L` jumps to it from anywhere outside the editor; the same chord hands focus back.\nPrefer it on the left? Set **Pi: Panel Location** to the Activity Bar.",
+  "pi.walkthrough.step.open.alt": "A code editor with the Pi panel open on its right, pointed at from the editor title bar",
+  "pi.walkthrough.step.model.title": "Sign in and pick a model",
+  "pi.walkthrough.step.model.description": "Pi reads its own configuration (`~/.pi/agent`), so a `pi` CLI login works here unchanged. Type `/login` in the prompt to add a provider, then pick a model from the chip under the input box. Everything Pi can see — every provider you configured — is in that list.",
+  "pi.walkthrough.step.model.alt": "A model picker list opening above the chip under the prompt box",
+  "pi.walkthrough.step.context.title": "Bring in your code",
+  "pi.walkthrough.step.context.description": "Select code in the editor and it rides along with your next message. Type `@` to mention files and symbols, paste screenshots, or right-click files in the Explorer and choose **Send File(s) to Pi**. `/` lists commands and skills.",
+  "pi.walkthrough.step.context.alt": "A code selection flowing from the editor into the Pi prompt box",
+  "pi.walkthrough.step.control.title": "Stay in control",
+  "pi.walkthrough.step.control.description": "Nothing runs without you. Approve each tool call inline, or remember the decision for the session. Every edit opens in a native diff, and the **◀ ▶** checkpoint stepper rolls a whole turn back or forward.",
+  "pi.walkthrough.step.control.alt": "A tool call with Approve and Reject buttons above a diff and a checkpoint stepper"
+}

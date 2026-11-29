@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { PiSessionManager } from './pi/session';
-import { SidebarProvider } from './providers/sidebar';
+import { SidebarProvider, supportsSecondarySidebarContribution } from './providers/sidebar';
 import { TabManager, type Tab, type TabFactory, type TabManagerAdapters } from './providers/tab';
 import { StatusBarManager } from './providers/status-bar';
 import { SettingsPanel } from './providers/settings-panel';
@@ -28,17 +28,86 @@ import {
     languageIdForPath,
     selectionLineRange,
     MAX_SELECTION_CHARS,
+    buildProblemPrompt,
+    buildScmChangePrompt,
+    buildTerminalContext,
 } from './providers/send-to-pi';
 import { createSessionPins } from './utils/session-pins';
 import { parseGlobalRules, type GlobalRuleStore } from './pi/approval-memory';
 import { createBridge } from './bridge/server';
 import type { BridgeContext } from './bridge/types';
 import type { MentionSymbolItem, ServerMessage } from './shared/protocol';
+import { copyCommandText, firstLine, relativePathInRepo, resolveProblems, uriCandidates, type CopyBridge } from './providers/add-to-chat';
 import { resolveDroppedFiles } from './providers/drop-files';
 
 let bridgeContext: BridgeContext | undefined;
+/** The sidebar provider once activation created it (module-level helpers reach it). */
+let composerTarget: SidebarProvider | undefined;
+
+interface ScmGitApi {
+    /** `diffWithHEAD` takes a repository-relative path (or nothing for the whole tree). */
+    repositories: Array<{ rootUri: vscode.Uri; diffWithHEAD(resource?: string): Promise<string> }>;
+}
 
 const APPROVAL_RULES_KEY = 'pi-agent.approvalRules.global';
+
+/** VS Code's clipboard and command runner, as `copyCommandText` needs them. */
+const vsCodeCopyBridge: CopyBridge = {
+    read: () => Promise.resolve(vscode.env.clipboard.readText()),
+    write: (text) => Promise.resolve(vscode.env.clipboard.writeText(text)),
+    run: (command) => Promise.resolve(vscode.commands.executeCommand(command)),
+};
+
+/** Terminal text through VS Code's own copy command; undefined when there was
+ *  nothing to copy. A copy command that found nothing leaves the clipboard as
+ *  it was, and that stale content is never taken for terminal output. */
+async function terminalTextThroughCopy(copyCommand: string): Promise<string | undefined> {
+    return vscode.env.clipboard ? copyCommandText(vsCodeCopyBridge, copyCommand) : undefined;
+}
+
+/** The Uris a context-menu command received. The Source Control view passes one
+ *  `{ resourceUri }` per resource, Explorer passes Uris; some menus pass arrays. */
+function urisFromMenuArgs(args: unknown[]): vscode.Uri[] {
+    const out: vscode.Uri[] = [];
+    for (const candidate of uriCandidates(args)) {
+        const uri = candidate instanceof vscode.Uri
+            ? candidate
+            : vscode.Uri.file((candidate as { fsPath: string }).fsPath);
+        if (!out.some((u) => u.toString() === uri.toString())) out.push(uri);
+    }
+    return out;
+}
+
+/** Open the panel and drop context into the composer of the surface that was
+ *  revealed — never into every open draft (the side bar and an editor tab hold
+ *  separate composers). */
+async function addToComposer(text: string): Promise<void> {
+    if (!composerTarget) return;
+    const surface = await composerTarget.reveal();
+    if (!surface) return;
+    composerTarget.insertComposerText(text, surface);
+}
+
+/** The editor lightbulb: `Fix with Pi` for each problem at the caret and once
+ *  for all of them. This is the entry point that works on every supported VS
+ *  Code version (the Problems panel has no extension menu). */
+class FixWithPiCodeActions implements vscode.CodeActionProvider {
+    static readonly metadata: vscode.CodeActionProviderMetadata = { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] };
+
+    provideCodeActions(document: vscode.TextDocument, range: vscode.Range | vscode.Selection): vscode.CodeAction[] {
+        const overlaps = (d: vscode.Diagnostic) => d.range.start.isBeforeOrEqual(range.end) && d.range.end.isAfterOrEqual(range.start);
+        const diagnostics = vscode.languages.getDiagnostics(document.uri).filter(overlaps);
+        const make = (title: string, forDiagnostics: vscode.Diagnostic[]): vscode.CodeAction => {
+            const action = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
+            action.diagnostics = forDiagnostics;
+            action.command = { command: 'pi-agent.fixProblem', title, arguments: forDiagnostics.map((d) => ({ marker: d, resource: document.uri })) };
+            return action;
+        };
+        const actions = diagnostics.slice(0, 3).map((d) => make(`${t('add.fixWithPi')}: ${firstLine(d.message).slice(0, 80)}`, [d]));
+        if (diagnostics.length > 1) actions.push(make(t('add.fixAllWithPi', { n: diagnostics.length }), diagnostics));
+        return actions;
+    }
+}
 
 // Completion notifications below this many seconds are noise, not signal.
 const NOTIFY_MIN_DURATION_SEC = 5;
@@ -248,6 +317,16 @@ export async function activate(context: vscode.ExtensionContext) {
                     vscode.window.showWarningMessage(message, { modal: true }, yes),
                 ).then((answer): boolean => answer === yes);
             },
+            /** Modal choice for Pi 1.5.2's missing-cwd recovery. Esc/close is
+             *  the same as picking the cancel entry: both resolve undefined. */
+            chooseOption: async <T extends string>(
+                message: string,
+                options: Array<{ label: string; value: T | undefined }>,
+            ): Promise<T | undefined> => {
+                const answer = await vscode.window.showWarningMessage(message, { modal: true }, ...options.map((o) => o.label));
+                if (answer === undefined) return undefined;
+                return options.find((o) => o.label === answer)?.value as T | undefined;
+            },
             openSettings: () => void vscode.commands.executeCommand('pi-agent.openSettings'),
             writeClipboard: async (text: string) => {
                 await vscode.env.clipboard.writeText(text);
@@ -437,6 +516,12 @@ export async function activate(context: vscode.ExtensionContext) {
         const avatarStorageDir = path.join(context.globalStorageUri.fsPath, 'avatars');
         const sidebarProvider = new SidebarProvider(context.extensionUri, tabManager, selectionTracker, skinStorageDir, avatarStorageDir);
         providerRef = sidebarProvider;
+        composerTarget = sidebarProvider;
+        // Which of the two contributed views is enabled mirrors this (see
+        // `reveal()`): workbenches that cannot host extension views in the
+        // Secondary Side Bar get the Activity Bar instead of a silent fallback
+        // into the Explorer.
+        void vscode.commands.executeCommand('setContext', 'pi-agent.secondarySidebarUnsupported', !supportsSecondarySidebarContribution());
 
         const commitMessage = new CommitMessageManager({
             getGitApi: (): CommitGitApi | undefined => {
@@ -467,13 +552,28 @@ export async function activate(context: vscode.ExtensionContext) {
         });
 
         context.subscriptions.push(
+            // One provider, two mutually exclusive views (see pi-agent.panelLocation).
             vscode.window.registerWebviewViewProvider('pi-agent.chat', sidebarProvider),
+            vscode.window.registerWebviewViewProvider('pi-agent.chatPrimary', sidebarProvider),
+            vscode.languages.registerCodeActionsProvider(
+                [{ scheme: 'file' }, { scheme: 'untitled' }],
+                new FixWithPiCodeActions(),
+                FixWithPiCodeActions.metadata,
+            ),
             vscode.window.onDidChangeActiveTextEditor(editor => sidebarProvider.updateEditorFile(editor)),
             // Skin changes (and the custom-image strength slider) repaint
             // the open chat webview in place.
             vscode.workspace.onDidChangeConfiguration((e) => {
                 if (e.affectsConfiguration('pi-agent.skin') || e.affectsConfiguration('pi-agent.customSkinOpacity')) {
                     void sidebarProvider.notifySkinChanged();
+                }
+            }),
+            // Light and dark themes get different token tuning; VS Code swaps
+            // the --vscode-* variables live, the kind attribute follows here.
+            vscode.window.onDidChangeActiveColorTheme(() => sidebarProvider.notifyThemeKindChanged()),
+            vscode.workspace.onDidChangeConfiguration((e) => {
+                if (e.affectsConfiguration('pi-agent.sendKey') || e.affectsConfiguration('pi-agent.followUpDelivery')) {
+                    sidebarProvider.notifyComposerSettingsChanged();
                 }
             }),
             vscode.workspace.registerTextDocumentContentProvider('pi-diff', diffContentProvider),
@@ -568,7 +668,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     code,
                 });
                 // Reveal the panel first so the turn lands in a visible surface.
-                void vscode.commands.executeCommand('pi-agent.chat.focus');
+                void sidebarProvider.reveal();
                 try {
                     await tabManagerRef?.sendToPi(promptText);
                 } catch (err) {
@@ -577,9 +677,18 @@ export async function activate(context: vscode.ExtensionContext) {
                 }
             }),
 
-            vscode.commands.registerCommand('pi-agent.focusChat', () => {
-                vscode.commands.executeCommand('pi-agent.chat.focus');
+            vscode.commands.registerCommand('pi-agent.focusChat', async () => {
+                const surface = await sidebarProvider.reveal();
+                // The user asked for the chat by name: put the caret in the
+                // composer of the surface that was revealed.
+                sidebarProvider.focusComposer(surface);
             }),
+
+            // The other half of the Ctrl/Cmd+Shift+L toggle: the same chord
+            // hands focus back to the editor while the panel has it.
+            vscode.commands.registerCommand('pi-agent.blurChat', () =>
+                vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup'),
+            ),
 
             vscode.commands.registerCommand('pi-agent.sendFilesToPi', async (arg?: unknown) => {
                 let uris: vscode.Uri[] = [];
@@ -618,7 +727,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     return;
                 }
                 const promptText = buildFilesPrompt(files);
-                void vscode.commands.executeCommand('pi-agent.chat.focus');
+                void sidebarProvider.reveal();
                 try {
                     await tabManagerRef?.sendToPi(promptText);
                 } catch (err) {
@@ -629,6 +738,110 @@ export async function activate(context: vscode.ExtensionContext) {
 
             vscode.commands.registerCommand('pi-agent.generateCommitMessage', (target?: unknown) => {
                 void commitMessage.generateIntoInputBox(target);
+            }),
+
+            // ── "Add to chat" entry points ──────────────────────────────────
+            // Each puts context into the composer of the revealed surface
+            // (never sends by itself): the user adds the question.
+            vscode.commands.registerCommand('pi-agent.addCurrentFile', async () => {
+                const editor = vscode.window.activeTextEditor;
+                if (!editor || editor.document.uri.scheme !== 'file') {
+                    vscode.window.showInformationMessage(t('add.noFile'));
+                    return;
+                }
+                await addToComposer(`"${editor.document.uri.fsPath.replace(/"/g, '\\"')}"`);
+            }),
+
+            vscode.commands.registerCommand('pi-agent.addTerminalSelection', async () => {
+                const text = (await terminalTextThroughCopy('workbench.action.terminal.copySelection'))?.trimEnd();
+                if (!text?.trim()) {
+                    vscode.window.showInformationMessage(t('add.noTerminalSelection'));
+                    return;
+                }
+                await addToComposer(buildTerminalContext(t('add.terminalSelection'), text));
+            }),
+
+            vscode.commands.registerCommand('pi-agent.addTerminalOutput', async () => {
+                const text = (await terminalTextThroughCopy('workbench.action.terminal.copyLastCommandOutput'))?.trimEnd();
+                if (!text?.trim()) {
+                    vscode.window.showInformationMessage(t('add.noTerminalOutput'));
+                    return;
+                }
+                await addToComposer(buildTerminalContext(t('add.terminalOutput'), text));
+            }),
+
+            vscode.commands.registerCommand('pi-agent.addScmChange', async (...args: unknown[]) => {
+                const uris = urisFromMenuArgs(args);
+                if (uris.length === 0) return;
+                const git = vscode.extensions.getExtension<{ getAPI?: (version: 1) => unknown }>('vscode.git');
+                const api = git?.isActive ? (git.exports?.getAPI?.(1) as ScmGitApi | undefined) : undefined;
+                if (!api) {
+                    vscode.window.showInformationMessage(t('add.gitUnavailable'));
+                    return;
+                }
+                const entries: Array<{ displayPath: string; diff: string }> = [];
+                for (const uri of uris) {
+                    const repo = api.repositories.find((r) => uri.fsPath === r.rootUri.fsPath || uri.fsPath.startsWith(r.rootUri.fsPath + path.sep));
+                    if (!repo) continue;
+                    // The git API takes a repository-relative path ("git diff --
+                    // <path>"); a Uri makes it throw, and that used to read as
+                    // "no changes". Errors now surface through the command.
+                    const relative = relativePathInRepo(repo.rootUri.fsPath, uri.fsPath, path);
+                    if (!relative) continue;
+                    const diff = (await repo.diffWithHEAD(relative)).trimEnd();
+                    if (diff) entries.push({ displayPath: vscode.workspace.asRelativePath(uri).replace(/\\/g, '/'), diff });
+                }
+                if (entries.length === 0) {
+                    vscode.window.showInformationMessage(t('add.noScmDiff'));
+                    return;
+                }
+                await addToComposer(buildScmChangePrompt(entries));
+            }),
+
+            // Invoked from the editor lightbulb (with diagnostics), the editor
+            // context menu and the palette (without: the caret line's problems).
+            vscode.commands.registerCommand('pi-agent.fixProblem', async (...args: unknown[]) => {
+                const editor = vscode.window.activeTextEditor;
+                const targets = await resolveProblems(args, {
+                    active: editor ? { uri: editor.document.uri, caretLine: editor.selection.active.line } : undefined,
+                    diagnostics: (uri) => (uri instanceof vscode.Uri ? vscode.languages.getDiagnostics(uri) : []),
+                    pick: async (items) => {
+                        const chosen = await vscode.window.showQuickPick(
+                            items.map((i) => ({ label: i.label, description: i.description, index: i.index })),
+                            { title: t('add.pickProblem') },
+                        );
+                        return chosen ? { index: chosen.index } : undefined;
+                    },
+                });
+                const prompts: string[] = [];
+                for (const { diag, uri } of targets ?? []) {
+                    if (!(uri instanceof vscode.Uri)) continue;
+                    const displayPath = vscode.workspace.asRelativePath(uri).replace(/\\/g, '/');
+                    let excerpt = '';
+                    let languageId = '';
+                    try {
+                        const doc = await vscode.workspace.openTextDocument(uri);
+                        languageId = doc.languageId;
+                        const from = Math.max(0, diag.range.start.line - 2);
+                        const to = Math.min(doc.lineCount - 1, diag.range.end.line + 2);
+                        excerpt = doc.getText(new vscode.Range(from, 0, to, Number.MAX_SAFE_INTEGER));
+                    } catch {
+                        // The problem text alone is still useful without the excerpt.
+                    }
+                    prompts.push(buildProblemPrompt({
+                        displayPath,
+                        line: diag.range.start.line + 1,
+                        message: diag.message,
+                        source: typeof diag.source === 'string' ? diag.source : (diag.source as { name?: string } | undefined)?.name,
+                        languageId,
+                        excerpt,
+                    }));
+                }
+                if (prompts.length === 0) {
+                    vscode.window.showInformationMessage(t('add.noProblem'));
+                    return;
+                }
+                await addToComposer(prompts.join('\n\n'));
             }),
 
             vscode.commands.registerCommand('pi-agent.generateDiagnosticSummary', async () => {
@@ -670,6 +883,32 @@ export async function activate(context: vscode.ExtensionContext) {
                     language: 'markdown',
                 });
                 await vscode.window.showTextDocument(doc, { preview: true });
+            }),
+
+            vscode.commands.registerCommand('pi-agent.openInTab', () => {
+                sidebarProvider.openInTab();
+            }),
+
+            vscode.commands.registerCommand('pi-agent.openSessions', () => {
+                sidebarProvider.openSessions();
+            }),
+
+            vscode.commands.registerCommand('pi-agent.toggleFocusView', () => {
+                sidebarProvider.toggleFocusView();
+            }),
+
+            // Keybinding targets while the panel has focus; `args` come from
+            // the keybinding contribution (tab index / direction).
+            vscode.commands.registerCommand('pi-agent.switchTab', (args?: unknown) => {
+                sidebarProvider.switchTab(args);
+            }),
+
+            vscode.commands.registerCommand('pi-agent.cycleThinking', (args?: unknown) => {
+                sidebarProvider.cycleThinking(args);
+            }),
+
+            vscode.commands.registerCommand('pi-agent.openCommandMenu', () => {
+                sidebarProvider.openCommandMenu();
             }),
 
             vscode.commands.registerCommand('pi-agent.openSettings', () => {

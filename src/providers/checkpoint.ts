@@ -119,11 +119,22 @@ export class CheckpointManager implements vscode.Disposable {
         return restoredFiles;
     }
 
-    async redoCheckpoint(): Promise<string[]> {
+    /** Re-apply suspended turns. Without `target` every suspended turn returns
+     *  (the Redo button); with it only turns ≤ `target`, so the step controls
+     *  can walk forward one checkpoint at a time while the rest stays suspended. */
+    async redoCheckpoint(target?: number): Promise<string[]> {
         if (this._rollbackPoint === null) return [];
 
         const redoneFiles: string[] = [];
-        const turnsToRedo = [...this._suspended.keys()].sort((a, b) => a - b);
+        const turnsToRedo = [...this._suspended.keys()]
+            .filter(idx => target === undefined || idx <= target)
+            .sort((a, b) => a - b);
+        if (turnsToRedo.length === 0 && target !== undefined) {
+            // No file state to bring back for these turns; the conversation still
+            // moves forward, so the rollback point follows the target.
+            this._rollbackPoint = target;
+            return redoneFiles;
+        }
 
         for (const turnIdx of turnsToRedo) {
             const entry = this._suspended.get(turnIdx)!;
@@ -148,10 +159,14 @@ export class CheckpointManager implements vscode.Disposable {
 
             // Move back to active checkpoints
             this._checkpoints.set(turnIdx, { filesBefore: entry.filesBefore });
+            this._suspended.delete(turnIdx);
         }
 
-        this._suspended.clear();
-        this._rollbackPoint = null;
+        if (this._suspended.size === 0) {
+            this._rollbackPoint = null;
+        } else if (target !== undefined) {
+            this._rollbackPoint = target;
+        }
         return redoneFiles;
     }
 
@@ -162,6 +177,11 @@ export class CheckpointManager implements vscode.Disposable {
 
     getCheckpointTurns(): number[] {
         return [...this._checkpoints.keys()].sort((a, b) => a - b);
+    }
+
+    /** Turns currently undone (available to Redo), ascending. */
+    getSuspendedTurns(): number[] {
+        return [...this._suspended.keys()].sort((a, b) => a - b);
     }
 
     clearAll(): void {
@@ -178,6 +198,27 @@ export class CheckpointManager implements vscode.Disposable {
     private _resolveAbsolute(filePath: string): string {
         return resolveWorkspacePath(filePath);
     }
+}
+
+/** Split a suspended message tail (what `rollbackTo` cut: it starts at the
+ *  first user message after the rollback point) into one chunk per user turn;
+ *  a turn's assistant and tool messages stay with the user message that began
+ *  it, so step-forward can re-attach whole turns. */
+export function splitSuspendedByTurn(messages: any[]): any[][] {
+    const chunks: any[][] = [];
+    let lead: any[] = [];
+    for (const message of messages) {
+        if (message?.role === 'user') {
+            chunks.push([...lead, message]);
+            lead = [];
+        } else if (chunks.length === 0) {
+            lead.push(message);
+        } else {
+            chunks[chunks.length - 1].push(message);
+        }
+    }
+    if (lead.length > 0) chunks.push(lead);
+    return chunks;
 }
 
 async function exists(filePath: string): Promise<boolean> {

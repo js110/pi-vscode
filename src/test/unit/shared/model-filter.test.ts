@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { matchesModelFilter } from '../../../shared/model-filter';
+import { matchesModelFilter, shortenModelName } from '../../../shared/model-filter';
 
 describe('matchesModelFilter', () => {
     it('matches case-insensitively', () => {
@@ -35,5 +35,26 @@ describe('matchesModelFilter', () => {
         const elapsed = performance.now() - start;
         expect(elapsed).toBeLessThan(100);
         expect(hits).toBeGreaterThan(0);
+    });
+});
+
+describe('shortenModelName', () => {
+    it('drops a vendor word when the rest still names the model', () => {
+        expect(shortenModelName('Claude Sonnet 4.5')).toBe('Sonnet 4.5');
+        expect(shortenModelName('OpenAI GPT-5')).toBe('GPT-5');
+        expect(shortenModelName('  anthropic   claude-opus-4  ')).toBe('claude-opus-4');
+    });
+
+    it('keeps family words and single-word ids', () => {
+        expect(shortenModelName('Gemini 3 Pro')).toBe('Gemini 3 Pro');
+        expect(shortenModelName('DeepSeek V4.1 Flash')).toBe('DeepSeek V4.1 Flash');
+        expect(shortenModelName('GLM 5.3 Flash')).toBe('GLM 5.3 Flash');
+        expect(shortenModelName('claude-sonnet-4-5')).toBe('claude-sonnet-4-5');
+        expect(shortenModelName('Claude')).toBe('Claude');
+    });
+
+    it('is idempotent', () => {
+        const once = shortenModelName('Claude Opus 4.7');
+        expect(shortenModelName(once)).toBe(once);
     });
 });

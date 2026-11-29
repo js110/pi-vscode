@@ -13,8 +13,12 @@
     /* Core text / background (from the active VS Code theme) */
     --bg: var(--vscode-editor-background, #1e1e1e);
     --fg: var(--vscode-editor-foreground, #cccccc);
-    --muted: var(--vscode-descriptionForeground, #9a9a9a);
-    --faint: color-mix(in srgb, var(--fg) 42%, transparent);
+    /* Secondary text is real text (tool names, timestamps, counts) at 11–12px,
+       so both rungs clear WCAG AA (4.5:1) on the default light and dark themes.
+       VS Code's own descriptionForeground only reaches ~3.9:1 on white; pulling
+       it toward the foreground fixes that while keeping fg > muted > faint. */
+    --muted: color-mix(in srgb, var(--vscode-descriptionForeground, #9a9a9a) 55%, var(--fg));
+    --faint: color-mix(in srgb, var(--fg) 68%, transparent);
     --border: var(--vscode-panel-border, #2d2d2d);
     --hairline: color-mix(in srgb, var(--fg) 10%, transparent);
 
@@ -52,9 +56,13 @@
     --editor-sel-fg: var(--vscode-editor-selectionForeground);
 
     /* Status */
-    --error-fg: var(--vscode-errorForeground, #f48771);
-    --success-fg: var(--vscode-testing-iconPassed, #73c991);
-    --warning-fg: var(--vscode-editorWarning-foreground, #cca700);
+    /* Status. These colors double as label text ("Stop", "Reject", queue
+       kinds, the compaction title). The dark defaults keep the theme's vivid
+       colors; the light overrides further down pull the same tokens toward the
+       foreground, because on white the raw reds and ambers sit near 3:1. */
+    --error-fg: color-mix(in srgb, var(--vscode-errorForeground, #f48771) 82%, var(--fg));
+    --success-fg: color-mix(in srgb, var(--vscode-testing-iconPassed, #73c991) 82%, var(--fg));
+    --warning-fg: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 80%, var(--fg));
     --link: var(--vscode-textLink-foreground, #3794ff);
 
     --scrollbar: var(--vscode-scrollbarSlider-background, rgba(121, 121, 121, 0.4));
@@ -75,11 +83,13 @@
 
     /* Relative type scale — base follows VS Code default (13px); the rest of
        the ramp derives from it so `pi-agent.fontSize` scales the whole panel
-       (injected as an inline `:root { --fs-base: Npx }` override). */
+       (injected as an inline `:root { --fs-base: Npx }` override).
+       Nothing goes below 11px: VS Code's own labels bottom out there, and the
+       meter / footer / badge text has to stay readable on 1x displays. */
     --fs-base: var(--vscode-font-size, 13px);
     --fs-sm: calc(var(--fs-base) - 1px);
-    --fs-xs: calc(var(--fs-base) - 2px);
-    --fs-micro: calc(var(--fs-base) - 3px);
+    --fs-xs: calc(var(--fs-base) - 1px);
+    --fs-micro: max(11px, calc(var(--fs-base) - 2px));
 
     /* Radius system — sharp prototype scale (ui/assets/tokens.css: 4/6px).
        xxs is reserved for hairline elements (scrollbar thumbs); pill/circle
@@ -98,6 +108,26 @@
     /* Rail geometry: transcript gutter + the line position */
     --rail: 34px;
     --rail-x: 18px;
+}
+
+/* Light themes: white backgrounds need darker secondary and status text to
+   clear WCAG AA at 11–12px. The attribute is written by the host
+   (`data-vscode-theme-kind`) and kept current when the theme switches. */
+:root[data-vscode-theme-kind='light'],
+:root[data-vscode-theme-kind='hc-light'] {
+    --faint: color-mix(in srgb, var(--fg) 78%, transparent);
+    /* The charts palette is tuned for dark themes; on white its yellow, orange
+       and blue syntax colors sit near 3:1. Pull each toward the foreground so
+       highlighted code reads at least as well as the prose around it. */
+    --syn-keyword: color-mix(in srgb, var(--vscode-charts-purple, #b180d7) 70%, var(--fg));
+    --syn-string: color-mix(in srgb, var(--vscode-charts-orange, #d18616) 55%, var(--fg));
+    --syn-number: color-mix(in srgb, var(--vscode-charts-green, #89d185) 62%, var(--fg));
+    --syn-function: color-mix(in srgb, var(--vscode-charts-yellow, #cca700) 55%, var(--fg));
+    --syn-type: color-mix(in srgb, var(--vscode-charts-blue, #4ec9b0) 58%, var(--fg));
+    --syn-variable: color-mix(in srgb, var(--vscode-charts-blue, #9cdcfe) 58%, var(--fg));
+    --error-fg: color-mix(in srgb, var(--vscode-errorForeground, #f48771) 55%, var(--fg));
+    --success-fg: color-mix(in srgb, var(--vscode-testing-iconPassed, #73c991) 58%, var(--fg));
+    --warning-fg: color-mix(in srgb, var(--vscode-editorWarning-foreground, #cca700) 58%, var(--fg));
 }
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
@@ -204,6 +234,42 @@ body {
     padding: 3px 8px 4px 6px;
 }
 
+/* Sidebar view: VS Code's own title bar already shows the view's name and
+   carries its actions (view/title), so the in-panel chrome is a single row —
+   mark + tabs + (only) a config warning. Saves ~34px at every width. */
+:root[data-surface='view'] .header {
+    display: flex;
+    align-items: center;
+}
+:root[data-surface='view'] .brand-row {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding-right: 0;
+}
+:root[data-surface='view'] .brand-name {
+    display: none;
+}
+:root[data-surface='view'] .rail-row {
+    flex: 0 0 auto;
+    border-top: none;
+    padding: 0 8px 0 0;
+}
+:root[data-surface='view'] .header-right {
+    display: none;
+}
+:root[data-surface='view'] .status-chip:not(.status-issue) {
+    display: none;
+}
+/* Popout editor tab (`Pi: Open in Editor Tab`): an editor area is far wider
+   than a side bar. Keep the transcript and every composer strip in a readable,
+   centered column instead of stretching lines across the whole window. */
+:root[data-surface='panel'] .messages > *,
+:root[data-surface='panel'] .input-container > * {
+    max-width: 880px;
+    margin-left: auto;
+    margin-right: auto;
+}
+
 .status-chip {
     display: inline-flex;
     align-items: center;
@@ -304,6 +370,71 @@ body {
     border-bottom-color: var(--accent);
     background: var(--surface);
 }
+.tab[hidden] { display: none; }
+/* With two or more sessions a tab keeps a readable minimum (~11 characters)
+   instead of shrinking until every name is an ellipsis; whatever does not fit
+   then overflows and is folded behind the "+N" button by main.ts. A single tab
+   stays content-sized. */
+.tab-strip:has(.tab + .tab) .tab { min-width: 150px; }
+.tab-active { max-width: 340px; }
+
+/* "+N": the sessions that do not fit with a readable label. */
+.tab-overflow {
+    background: none;
+    font: inherit;
+    border: none;
+    border-bottom: 2px solid transparent;
+    flex: 0 0 auto;
+    min-width: 0;
+    max-width: none;
+    gap: 4px;
+    align-self: stretch;
+}
+.tab-overflow-count {
+    font-size: var(--fs-sm);
+    font-variant-numeric: tabular-nums;
+}
+.tab-overflow-menu {
+    position: absolute;
+    z-index: 40;
+    min-width: 180px;
+    max-width: min(280px, 90vw);
+    padding: 4px;
+    background: var(--widget-bg);
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-md);
+    box-shadow: var(--vscode-widget-shadow, var(--vscode-scrollbarSlider-background, rgba(121, 121, 121, 0.4))) 0 6px 18px;
+    display: flex;
+    flex-direction: column;
+}
+.tab-overflow-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 30px;
+    padding: 4px 10px;
+    border: none;
+    border-radius: var(--radius-sm);
+    background: none;
+    color: var(--muted);
+    font: inherit;
+    font-size: var(--fs-sm);
+    text-align: left;
+    cursor: pointer;
+}
+.tab-overflow-item:hover,
+.tab-overflow-item:focus-visible {
+    color: var(--fg);
+    background: var(--surface-hover);
+    outline: none;
+}
+.tab-overflow-item .tab-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+}
 
 .tab-icon {
     font-size: var(--fs-sm);
@@ -319,6 +450,13 @@ body {
 }
 .tab-active .tab-icon,
 .tab-streaming .tab-icon { opacity: 1; }
+
+/* Background tab waiting on the user (dialog, approval, compaction prompt):
+   the amber attention marker VS Code's own agents window uses. */
+.tab-attention .tab-icon {
+    opacity: 1;
+    color: var(--vscode-editorWarning-foreground);
+}
 
 .tab-icon .codicon {
     font-size: 14px;
@@ -368,6 +506,9 @@ body {
     color: var(--faint);
     cursor: pointer;
     padding: 2px 5px;
+    min-width: 24px;
+    min-height: 24px;
+    justify-content: center;
     border-radius: var(--radius-sm);
     margin-left: auto;
     flex-shrink: 0;
@@ -667,6 +808,7 @@ body {
     color: var(--faint);
     cursor: pointer;
     padding: 1px 6px;
+    min-height: 24px;
     border-radius: var(--radius-sm);
     display: inline-flex;
     align-items: center;
@@ -724,7 +866,7 @@ body {
     background: var(--tint-strong);
     color: var(--muted);
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--fs-micro);
     letter-spacing: 0.07em;
     text-transform: uppercase;
     user-select: none;
@@ -1136,6 +1278,13 @@ body {
     font-family: var(--font-mono);
     font-size: var(--fs-sm);
     letter-spacing: 0.01em;
+}
+/* A pending approval is a decision: the label names what is about to run
+   (often a full shell command), so it wraps instead of truncating. */
+.tool-approval-card .tool-name {
+    white-space: normal;
+    overflow: visible;
+    overflow-wrap: anywhere;
 }
 
 /* Status: quiet "LED" pills */
@@ -1734,7 +1883,9 @@ body {
     font-size: var(--fs-base);
     resize: none;
     outline: none;
-    min-height: 22px;
+    /* Two lines by default: agent prompts are rarely one-liners, and a
+       22px composer read as a search box. */
+    min-height: calc(2 * 1.5em);
     max-height: 200px;
     line-height: 1.5;
     scrollbar-width: none;
@@ -1773,7 +1924,7 @@ body {
 }
 
 .footer-model {
-    font-size: var(--fs-xs);
+    font-size: var(--fs-micro);
     color: var(--muted);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1840,6 +1991,13 @@ body {
     font-variant-numeric: tabular-nums;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+/* A narrow side bar cannot fit "18.9k / 200.0k · 9%" next to the model name.
+   Keep the instrument (track + percent, which is what the threshold is about)
+   and move the raw counts to the tooltip. */
+@media (max-width: 380px) {
+    .meter-detail { display: none; }
+    .meter-track { width: 32px; }
 }
 
 /* Cache-warming indicator (SDK 0.86+): a footer-context-style pill that
@@ -1915,6 +2073,8 @@ body {
     align-items: center;
     justify-content: center;
     padding: 4px;
+    min-width: 24px;
+    min-height: 24px;
     border-radius: var(--radius-sm);
     border: none;
     background: transparent;
@@ -1928,7 +2088,14 @@ body {
 
 /* Streaming adds three actions to the strip. Let the transport row wrap in
    a narrow VS Code sidebar instead of squeezing the context meter. */
-@media (max-width: 360px) {
+@media (max-width: 340px) {
+    .input-footer-streaming .abort-label { display: none; }
+    /* Attachments cannot be queued on a running turn anyway. */
+    .input-footer-streaming .attach-btn { display: none; }
+}
+/* Last resort below ~300px: let the transport row wrap instead of squeezing
+   the context meter. */
+@media (max-width: 300px) {
     .input-footer-streaming.cstrip { flex-wrap: wrap; }
     .input-footer-streaming .cstrip-left {
         flex: 1 1 100%;
@@ -1972,17 +2139,27 @@ body {
 }
 .edit-banner-cancel {
     flex: none;
-    width: 16px;
-    height: 16px;
+    position: relative;
+    width: 20px;
+    height: 20px;
     padding: 0;
     border: none;
     border-radius: var(--radius-circle);
     background: transparent;
     color: var(--muted);
-    font-size: 9px;
-    line-height: 16px;
+    font-size: 12px;
+    line-height: 20px;
     text-align: center;
     cursor: pointer;
+}
+/* Tiny glyph buttons keep their footprint but get a >= 24px hit area. */
+.edit-banner-cancel::after,
+.selection-chip-close::after,
+.image-chip-remove::after,
+.attach-chip-remove::after {
+    content: '';
+    position: absolute;
+    inset: -4px;
 }
 .edit-banner-cancel:hover {
     background: color-mix(in srgb, var(--fg) 12%, transparent);
@@ -2063,15 +2240,16 @@ body {
 }
 .selection-chip-close {
     flex: none;
+    position: relative;
     padding: 0;
-    width: 14px;
-    height: 14px;
+    width: 18px;
+    height: 18px;
     border: none;
     border-radius: var(--radius-circle);
     background: transparent;
     color: var(--muted);
-    font-size: 9px;
-    line-height: 14px;
+    font-size: 12px;
+    line-height: 18px;
     text-align: center;
     cursor: pointer;
 }
@@ -2115,15 +2293,15 @@ body {
     position: absolute;
     top: -6px;
     right: -6px;
-    width: 16px;
-    height: 16px;
+    width: 20px;
+    height: 20px;
     padding: 0;
     border: none;
     border-radius: var(--radius-circle);
     background: var(--vscode-button-background, #4a4a4a);
     color: var(--vscode-button-foreground, #ffffff);
-    font-size: 9px;
-    line-height: 16px;
+    font-size: 12px;
+    line-height: 20px;
     text-align: center;
     cursor: pointer;
 }
@@ -2193,8 +2371,58 @@ body {
     font-weight: 600;
     color: var(--fg);
     font-family: var(--font-mono);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.changed-files-link .codicon,
+.changed-files-review-btn .codicon {
+    display: inline-block;
+    margin-right: 5px;
+    vertical-align: text-bottom;
+}
+/* Narrow side bar: the actions keep their icon and accessible name, the
+   labels go — the full row (count + stepper + Undo + Review) does not fit
+   under ~320px otherwise and the last button fell out of the bar. */
+@media (max-width: 380px) {
+    .changed-files-summary { padding-left: 8px; padding-right: 8px; gap: 4px; }
+    .changed-files-link .cfl-label,
+    .changed-files-review-btn .cfl-label {
+        display: none;
+    }
+    .changed-files-link .codicon,
+    .changed-files-review-btn .codicon {
+        margin-right: 0;
+    }
+    .changed-files-review-btn { padding: 4px 10px; }
 }
 .changed-files-spacer { flex: 1; }
+/* ◀ position/total ▶ checkpoint stepping (Roo Code style). */
+.changed-files-steps {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-right: 6px;
+    white-space: nowrap;
+}
+.changed-files-step {
+    padding: 3px 4px;
+    min-height: 24px;
+    line-height: 1;
+}
+.changed-files-link.changed-files-step { padding: 3px 4px; } /* overrides .changed-files-link: a stepper is an icon button */
+.changed-files-step:disabled {
+    opacity: 0.45;
+    cursor: default;
+    background: none;
+    border-color: var(--hairline);
+}
+.changed-files-position {
+    font-size: var(--fs-micro);
+    font-family: var(--font-mono);
+    color: var(--muted);
+    min-width: 2em;
+    text-align: center;
+}
 .changed-files-link {
     background: none;
     border: 1px solid var(--hairline);
@@ -2211,8 +2439,25 @@ body {
     background: var(--surface-hover);
     border-color: var(--muted);
 }
+/* The bar is one line: actions keep their size instead of wrapping their
+   icon over their label. Below the icon-only breakpoint (further down) the
+   row always fits; just above it a very long file count may still wrap the
+   summary onto a second line rather than clip. */
+.changed-files-link,
 .changed-files-review-btn {
-    background: var(--accent);
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+.changed-files-summary {
+    flex-wrap: wrap;
+    row-gap: 4px;
+}
+.changed-files-review-btn {
+    /* White label text needs >= 4.5:1 and the raw accent only reaches ~3:1
+       under it in the default themes, so the fill is deepened with theme
+       colors: toward the background on dark themes, toward the foreground on
+       light ones. */
+    background: color-mix(in srgb, var(--accent) 70%, var(--bg));
     color: var(--btn-fg);
     border: none;
     border-radius: var(--radius-sm);
@@ -2224,6 +2469,10 @@ body {
     font-family: inherit;
 }
 .changed-files-review-btn:hover { opacity: 0.88; }
+:root[data-vscode-theme-kind='light'] .changed-files-review-btn,
+:root[data-vscode-theme-kind='hc-light'] .changed-files-review-btn {
+    background: color-mix(in srgb, var(--accent) 62%, var(--fg));
+}
 .changed-files-list {
     max-height: 200px;
     overflow-y: auto;
@@ -2299,7 +2548,25 @@ body {
     color: var(--muted);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
 }
+/* While folded, the first queued message is previewed on the summary line;
+   with the list open the preview would repeat its first row. */
+.queued-preview {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--faint);
+    font-size: var(--fs-sm);
+}
+.queued-section[open] .queued-preview { display: none; }
+@keyframes queued-summary-flash {
+    0% { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+    100% { background: transparent; }
+}
+.queued-summary-flash { animation: queued-summary-flash 1.2s ease-out 1; }
 .queued-list { border-top: 1px solid var(--hairline); }
 .queued-item {
     display: flex;
@@ -2339,6 +2606,8 @@ body {
     border: none;
     cursor: pointer;
     padding: 3px;
+    min-width: 24px;
+    min-height: 24px;
     border-radius: var(--radius-sm);
     display: flex;
     align-items: center;
@@ -2417,8 +2686,10 @@ body {
     font-size: var(--fs-xs);
     color: var(--muted);
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow-wrap: anywhere;
 }
 
 /* ── @-mention completion menu ── */
@@ -2531,6 +2802,37 @@ body {
     background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 30%, transparent));
 }
 
+/* One-click starters: live actions (active file, selection, workspace), so the
+   group only ever holds what is actionable right now. */
+.w-starters {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
+    max-width: 44ch;
+    margin: 0 0 clamp(14px, 3vh, 20px);
+    user-select: auto;
+}
+.w-starter {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    max-width: 100%;
+    padding: 4px 12px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    color: var(--fg);
+    font: inherit;
+    font-size: var(--fs-sm);
+    cursor: pointer;
+    transition: background 0.15s, border-color 0.15s;
+}
+.w-starter .codicon { color: var(--muted); flex-shrink: 0; }
+.w-starter:hover { background: var(--surface-hover); border-color: var(--muted); }
+.w-starter-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
 .w-hint {
     font-size: var(--fs-xs);
     color: var(--muted);
@@ -2581,6 +2883,7 @@ body {
 .regen-btn {
     position: absolute;
     top: 8px;
+    min-height: 24px;
     background: none;
     border: 1px solid transparent;
     color: var(--faint);
@@ -2714,6 +3017,29 @@ body {
 }
 .approval-args:empty { display: none; }
 
+/* The one thing a shell approval decides on: the full command, set apart. */
+.approval-command {
+    margin: 0;
+    padding: 8px 14px;
+    font-family: var(--font-mono);
+    font-size: var(--fs-sm);
+    line-height: 1.5;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--fg);
+    background: var(--code-bg);
+    border-bottom: 1px solid var(--hairline);
+    user-select: text;
+}
+.approval-command:only-of-type { border-top: 1px solid var(--hairline); }
+.cmd-danger {
+    background: color-mix(in srgb, var(--error-fg) 26%, transparent);
+    color: var(--fg);
+    border-radius: 2px;
+    padding: 0 2px;
+    font-weight: 600;
+}
+
 .approval-actions {
     display: flex;
     gap: 8px;
@@ -2780,6 +3106,14 @@ body {
     border: 1px solid color-mix(in srgb, var(--accent) 40%, transparent);
     background: color-mix(in srgb, var(--accent) 10%, transparent);
     white-space: nowrap;
+}
+
+/* MCP readOnlyHint badge: the author declares the tool modifies nothing, so
+   it reads as "safe to approve" rather than "already approved" (accent). */
+.readonly-badge {
+    color: var(--vscode-testing-iconPassed);
+    border-color: color-mix(in srgb, var(--vscode-testing-iconPassed) 40%, transparent);
+    background: color-mix(in srgb, var(--vscode-testing-iconPassed) 10%, transparent);
 }
 
 /* ───────────────────────── Model picker popup ───────────────────────── */
@@ -2862,6 +3196,7 @@ body {
 .config-refresh {
     flex-shrink: 0;
     padding: 2px 8px;
+    min-height: 24px;
     font-size: var(--fs-micro);
     color: var(--fg);
     background: var(--surface-strong);
@@ -3012,6 +3347,30 @@ body {
 .tool-image { max-width: 100%; height: auto; }
 .nested-tools, .codemode-calls { border-left: 1px solid var(--vscode-panel-border); padding-left: 8px; margin-top: 6px; }
 .codemode-call > summary { display: flex; align-items: center; gap: 8px; cursor: pointer; padding: 4px 0; font-size: 0.9em; }
-.tool-duration { margin-left: auto; white-space: nowrap; color: var(--vscode-descriptionForeground); font-size: 0.85em; }
+.tool-duration { margin-left: auto; white-space: nowrap; color: var(--vscode-descriptionForeground); font-size: var(--fs-micro); }
 
 @media (max-width: 300px) { .header-right { gap: 1px; } .native-panel { padding: 6px; } .native-terminal { font-size: 11px; } }
+
+/* ── Keyboard focus ────────────────────────────────────────────────────────
+   Disclosures and custom controls drop the UA outline for looks. Give every
+   one of them the theme's focus ring back when the user navigates by
+   keyboard; `:focus-visible` keeps pointer clicks ring-free. */
+summary:focus-visible,
+[role="button"]:focus-visible,
+button:focus-visible:not(.send-btn) {
+    outline: 1px solid var(--vscode-focusBorder);
+    outline-offset: 2px;
+}
+
+/* Windows high contrast: draw focus rings with the system highlight color
+   instead of a theme color that collapses into the background. */
+@media (forced-colors: active) {
+    summary:focus-visible,
+    [role="button"]:focus-visible,
+    button:focus-visible:not(.send-btn) {
+        outline: 1px solid Highlight;
+    }
+    .send-btn:focus-visible {
+        box-shadow: 0 0 0 2px Highlight;
+    }
+}

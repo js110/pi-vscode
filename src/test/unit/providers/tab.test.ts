@@ -1,4 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { PiSessionManager } from '../../../pi/session';
 import { TabManager, type Tab, type TabFactory, type TabManagerAdapters, type TransportAdapter, type WorkspaceAdapter, type UIAdapter, type AgentCapabilities } from '../../../providers/tab';
 import { EventRouter } from '../../../pi/events';
 import { DiffManager } from '../../../providers/diff';
@@ -1524,5 +1528,199 @@ describe('TabManager cache warming + bug report (SDK 0.86+)', () => {
         await expect(
             manager.generateDiagnosticSummary({ signal: new AbortController().signal }),
         ).rejects.toThrow(t('diagnostic.unsupported'));
+    });
+});
+
+describe('TabManager checkpoint stepping and tab attention', () => {
+    const userTurn = (text: string) => ({ role: 'user', content: text });
+    const assistantTurn = (text: string) => ({ role: 'assistant', content: [{ type: 'text', text }] });
+    // Host-side tab state beyond the factory contract (the manager's TabState view).
+    type LiveTab = Tab & {
+        suspendedMessages: any[];
+        pendingApprovals: Map<string, { resolve: (ok: boolean) => void; toolName: string; args: string }>;
+        compactionPrompt: number | null;
+    };
+
+    it('walks the checkpoint timeline one turn at a time and keeps the whole tail redoable', async () => {
+        const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pi-steps-'));
+        try {
+            const a = path.join(dir, 'a.txt');
+            const b = path.join(dir, 'b.txt');
+            await fs.promises.writeFile(a, 'a0', 'utf8');
+            await fs.promises.writeFile(b, 'b0', 'utf8');
+            let store: any[] = [userTurn('1'), assistantTurn('1'), userTurn('2'), assistantTurn('2'), userTurn('3'), assistantTurn('3')];
+            const tab = makeTab({
+                getMessages: () => [...store],
+                setMessages: (messages: any[]) => { store = [...messages]; },
+                // Same cutoff math as the real adapter (PiSessionManager.rollbackTo).
+                rollbackTo: (messageIndex: number) => {
+                    const cutoff = PiSessionManager.findCutoffIndex(store, messageIndex);
+                    if (cutoff < 0 || cutoff >= store.length) return { cutoff, suspended: [] };
+                    const suspended = store.slice(cutoff);
+                    store = store.slice(0, cutoff);
+                    return { cutoff, suspended };
+                },
+            });
+            tab.checkpointManager.startTurn(1);
+            tab.checkpointManager.recordFileState(a, 'a0');
+            tab.checkpointManager.startTurn(2);
+            tab.checkpointManager.recordFileState(b, 'b0');
+            await fs.promises.writeFile(a, 'a1', 'utf8');
+            await fs.promises.writeFile(b, 'b1', 'utf8');
+            // Turn 3 edited nothing: it has no checkpoint and belongs to the head.
+
+            const manager = new TabManager({ create: vi.fn(async () => tab) }, makeAdapters());
+            await manager.initialize();
+            const active = manager.activeTab as LiveTab;
+            expect(manager.getState().checkpointNav).toEqual({ position: 2, total: 2 });
+
+            await manager.dispatch({ type: 'stepCheckpoint', direction: 'next' }); // already at the head
+            expect(active.checkpointManager.rollbackPoint).toBeNull();
+
+            await manager.dispatch({ type: 'stepCheckpoint', direction: 'prev' });
+            expect(active.checkpointManager.rollbackPoint).toBe(1);
+            expect(await fs.promises.readFile(b, 'utf8')).toBe('b0');
+            expect(await fs.promises.readFile(a, 'utf8')).toBe('a1');
+            expect(store.map((m) => m.role)).toEqual(['user', 'assistant']);
+            expect(manager.getState().checkpointNav).toEqual({ position: 1, total: 2 });
+
+            await manager.dispatch({ type: 'stepCheckpoint', direction: 'prev' });
+            expect(active.checkpointManager.rollbackPoint).toBe(0);
+            expect(await fs.promises.readFile(a, 'utf8')).toBe('a0');
+            expect(store).toEqual([]);
+            // Stepping back twice must not lose the tail cut by the first step.
+            expect(active.suspendedMessages).toHaveLength(6);
+            expect(manager.getState().checkpointNav).toEqual({ position: 0, total: 2 });
+
+            await manager.dispatch({ type: 'stepCheckpoint', direction: 'prev' }); // before the first checkpoint
+            expect(active.checkpointManager.rollbackPoint).toBe(0);
+            expect(active.suspendedMessages).toHaveLength(6);
+
+            await manager.dispatch({ type: 'stepCheckpoint', direction: 'next' });
+            expect(active.checkpointManager.rollbackPoint).toBe(1);
+            expect(await fs.promises.readFile(a, 'utf8')).toBe('a1');
+            expect(await fs.promises.readFile(b, 'utf8')).toBe('b0');
+            expect(store.map((m) => m.role)).toEqual(['user', 'assistant']);
+            expect(active.suspendedMessages).toHaveLength(4);
+
+            // The last step lands on the head, which carries the turn without a checkpoint.
+            await manager.dispatch({ type: 'stepCheckpoint', direction: 'next' });
+            expect(active.checkpointManager.rollbackPoint).toBeNull();
+            expect(await fs.promises.readFile(b, 'utf8')).toBe('b1');
+            expect(store).toHaveLength(6);
+            expect(active.suspendedMessages).toEqual([]);
+            expect(manager.getState().checkpointNav).toEqual({ position: 2, total: 2 });
+        } finally {
+            await fs.promises.rm(dir, { recursive: true, force: true });
+        }
+    });
+
+    it('flags only the background tab that waits for the user', async () => {
+        const created: Tab[] = [];
+        const factory: TabFactory = { create: vi.fn(async () => { const tab = makeTab(); created.push(tab); return tab; }) };
+        const manager = new TabManager(factory, makeAdapters());
+        await manager.initialize();
+        await manager.dispatch({ type: 'createTab' });
+        // Approvals and prompts live on the manager's per-tab state, not the factory tab.
+        const live = (id: string) => (manager as any)._tabs.get(id) as LiveTab;
+        const [first, second] = manager.getState().tabs!.map((info) => live(info.id));
+        expect(manager.getState().tabs!.map((info) => info.needsAttention)).toEqual([false, false]);
+
+        // An approval waits on the background tab; the active one is where the user already is.
+        first.pendingApprovals.set('call-1', { resolve: vi.fn(), toolName: 'bash', args: '{}' });
+        expect(manager.getState().tabs!.map((info) => info.needsAttention)).toEqual([true, false]);
+        second.pendingApprovals.set('call-2', { resolve: vi.fn(), toolName: 'bash', args: '{}' });
+        expect(manager.getState().tabs!.map((info) => info.needsAttention)).toEqual([true, false]);
+        first.pendingApprovals.clear();
+        second.pendingApprovals.clear();
+        expect(manager.getState().tabs!.map((info) => info.needsAttention)).toEqual([false, false]);
+
+        // A compaction prompt is user input too, so it blocks the program status.
+        first.compactionPrompt = 3;
+        expect(manager.getState().tabs![0].needsAttention).toBe(true);
+        expect(manager.getProgramStatus()).toBe('idle');
+        second.compactionPrompt = 3;
+        expect(manager.getProgramStatus()).toBe('blocked');
+    });
+});
+
+describe('TabManager missing-cwd recovery', () => {
+    const missingCwdError = (sessionPath: string) => Object.assign(new Error('gone'), {
+        name: 'MissingSessionCwdError',
+        issue: { sessionFile: sessionPath, sessionCwd: '/gone', fallbackCwd: '/work' },
+    });
+
+    it('offers Continue / Fork / Cancel and forks into the current folder when chosen', async () => {
+        const calls: Array<[string, { cwdOverride?: string } | undefined]> = [];
+        const tab = makeTab({
+            getCwd: () => '/work',
+            getCurrentSessionPath: () => '/work/sessions/forked.jsonl',
+            loadSession: vi.fn(async (sessionPath: string, options?: { cwdOverride?: string }) => {
+                calls.push([sessionPath, options]);
+                if (!options?.cwdOverride) throw missingCwdError(sessionPath);
+            }),
+            forkCurrent: vi.fn(async () => true),
+        });
+        const chooseOption = vi.fn(async (_message: string, _options: unknown) => 'fork' as const);
+        const adapters = makeAdapters({ ui: { chooseOption: chooseOption as unknown as UIAdapter['chooseOption'] } });
+        const manager = new TabManager({ create: vi.fn(async () => tab) }, adapters);
+        await manager.initialize();
+
+        await manager.dispatch({ type: 'loadSession', sessionPath: '/work/sessions/old.jsonl' });
+
+        expect(calls).toEqual([
+            ['/work/sessions/old.jsonl', undefined],
+            ['/work/sessions/old.jsonl', { cwdOverride: '/work' }],
+        ]);
+        expect(tab.session.forkCurrent).toHaveBeenCalledTimes(1);
+        expect(chooseOption).toHaveBeenCalledTimes(1);
+        expect(chooseOption.mock.calls[0][0]).toContain('/gone');
+        expect(chooseOption.mock.calls[0][0]).toContain('/work');
+        expect(adapters.ui.showMessage).toHaveBeenCalledWith(t('sessions.missingCwd.forked', { cwd: '/work' }));
+        expect(adapters.ui.showMessage).not.toHaveBeenCalledWith(t('sessions.loadFailed', { path: '/work/sessions/old.jsonl' }));
+    });
+
+    it('continues in the current folder without forking when chosen', async () => {
+        const tab = makeTab({
+            getCwd: () => '/work',
+            loadSession: vi.fn(async (_path: string, options?: { cwdOverride?: string }) => {
+                if (!options?.cwdOverride) throw missingCwdError(_path);
+            }),
+            forkCurrent: vi.fn(async () => true),
+        });
+        const adapters = makeAdapters({ ui: { chooseOption: vi.fn(async (_message: string, _options: unknown) => 'continue' as const) as unknown as UIAdapter['chooseOption'] } });
+        const manager = new TabManager({ create: vi.fn(async () => tab) }, adapters);
+        await manager.initialize();
+
+        await manager.dispatch({ type: 'loadSession', sessionPath: '/work/sessions/old.jsonl' });
+
+        expect(tab.session.loadSession).toHaveBeenCalledTimes(2);
+        expect(tab.session.forkCurrent).not.toHaveBeenCalled();
+        expect(adapters.ui.showMessage).not.toHaveBeenCalledWith(t('sessions.missingCwd.forked', { cwd: '/work' }));
+    });
+
+    it('leaves the tab untouched and says so when the prompt is dismissed', async () => {
+        const tab = makeTab({
+            getCwd: () => '/work',
+            loadSession: vi.fn(async (sessionPath: string) => { throw missingCwdError(sessionPath); }),
+            forkCurrent: vi.fn(async () => true),
+        });
+        const adapters = makeAdapters({ ui: { chooseOption: vi.fn(async (_message: string, _options: unknown) => undefined) as unknown as UIAdapter['chooseOption'] } });
+        const manager = new TabManager({ create: vi.fn(async () => tab) }, adapters);
+        await manager.initialize();
+
+        await manager.dispatch({ type: 'loadSession', sessionPath: '/work/sessions/old.jsonl' });
+
+        expect(tab.session.loadSession).toHaveBeenCalledTimes(1);
+        expect(tab.session.forkCurrent).not.toHaveBeenCalled();
+        expect(adapters.ui.showMessage).toHaveBeenCalledWith(t('sessions.missingCwd.cancelled'));
+        expect(adapters.ui.showMessage).not.toHaveBeenCalledWith(t('sessions.loadFailed', { path: '/work/sessions/old.jsonl' }));
+    });
+
+    it('still surfaces other load failures as before', async () => {
+        const tab = makeTab({ loadSession: vi.fn(async () => { throw new Error('boom'); }) });
+        const manager = new TabManager({ create: vi.fn(async () => tab) }, makeAdapters());
+        await manager.initialize();
+        await expect(manager.dispatch({ type: 'loadSession', sessionPath: '/x.jsonl' })).rejects.toThrow('boom');
     });
 });

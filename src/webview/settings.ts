@@ -121,6 +121,8 @@ function render(data: SettingsData): void {
             { value: 'low', label: t('settings.think.low') },
             { value: 'medium', label: t('settings.think.medium') },
             { value: 'high', label: t('settings.think.high') },
+            { value: 'xhigh', label: t('settings.think.xhigh') },
+            { value: 'max', label: t('settings.think.max') },
         ], t('settings.thinkingLevelDesc')),
         buildSelect('cacheWarming', t('settings.cacheWarming'), data.cacheWarming, [
             { value: 'off', label: t('settings.warm.off') },
@@ -152,6 +154,22 @@ function render(data: SettingsData): void {
             : []),
         buildRange('fontSize', t('settings.fontSize'), data.fontSize, 9, 26,
             t('settings.fontSizeDesc'), 'px'),
+    ]));
+
+    container.appendChild(buildSection(t('settings.section.panel'), [
+        buildSelect('panelLocation', t('settings.panelLocation'), data.panelLocation, [
+            { value: 'secondary', label: t('settings.panelLocation.secondary') },
+            { value: 'primary', label: t('settings.panelLocation.primary') },
+        ], t('settings.panelLocationDesc')),
+        buildSelect('sendKey', t('settings.sendKey'), data.sendKey, [
+            { value: 'enter', label: t('settings.sendKey.enter') },
+            { value: 'modEnter', label: t('settings.sendKey.modEnter') },
+            { value: 'smart', label: t('settings.sendKey.smart') },
+        ], t('settings.sendKeyDesc')),
+        buildSelect('followUpDelivery', t('settings.followUpDelivery'), data.followUpDelivery, [
+            { value: 'steer', label: t('settings.followUpDelivery.steer') },
+            { value: 'queue', label: t('settings.followUpDelivery.queue') },
+        ], t('settings.followUpDeliveryDesc')),
     ]));
 
     container.appendChild(buildSection(t('settings.section.tools'), [

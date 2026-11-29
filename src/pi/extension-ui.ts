@@ -7,7 +7,7 @@ export function terminalText(text: string): string {
     return text.replace(/\x1b\][\s\S]*?(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
 }
 
-interface Component { render(width: number): string[]; handleInput?(data: string): void; invalidate?(): void; dispose?(): void; focused?: boolean }
+interface Component { render(width: number): readonly string[]; handleInput?(data: string): void; invalidate?(): void; dispose?(): void; focused?: boolean }
 const keyCodes: Record<string, string[]> = {
     'tui.select.confirm': ['\r', '\n'], 'tui.select.cancel': ['\x1b'],
     'tui.select.up': ['\x1b[A'], 'tui.select.down': ['\x1b[B'],

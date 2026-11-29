@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Panel -->
+  <rect x="104" y="18" width="136" height="144" rx="6" stroke="#8b949e" stroke-width="1.5"/>
+  <path d="M120 31 H132 M123.5 31 V41 M128.5 31 V37 Q128.5 41 132 41" stroke="#3794ff" stroke-width="1.6"/>
+  <!-- Prompt box with /login -->
+  <rect x="116" y="56" width="112" height="24" rx="4" stroke="#6e7681" stroke-width="1.5"/>
+  <line x1="124" y1="68" x2="176" y2="68" stroke="#6e7681" stroke-width="1.5"/>
+  <!-- Model chip under the input -->
+  <rect x="116" y="140" width="58" height="14" rx="7" stroke="#3794ff" stroke-width="1.5"/>
+  <line x1="124" y1="147" x2="158" y2="147" stroke="#3794ff" stroke-width="1.5"/>
+  <path d="M162 144 L165 147 L168 144" stroke="#3794ff" stroke-width="1.5"/>
+  <!-- Picker list above the chip -->
+  <rect x="116" y="90" width="88" height="44" rx="4" stroke="#8b949e" stroke-width="1.2"/>
+  <rect x="120" y="94" width="80" height="12" rx="2" fill="#3794ff" stroke="none" opacity=".22"/>
+  <line x1="126" y1="100" x2="170" y2="100" stroke="#3794ff" stroke-width="1.6"/>
+  <line x1="126" y1="114" x2="184" y2="114" stroke="#6e7681" stroke-width="1.5"/>
+  <line x1="126" y1="126" x2="162" y2="126" stroke="#6e7681" stroke-width="1.5"/>
+</svg>

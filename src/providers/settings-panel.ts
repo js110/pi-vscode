@@ -237,6 +237,9 @@ export class SettingsPanel {
             customSkinOpacity: config.get<number>('customSkinOpacity', 40),
             cacheWarming: config.get<string>('cacheWarming', 'streaming'),
             sessionShareDestination: config.get<string>('sessionShareDestination', 'auto'),
+            panelLocation: config.get<string>('panelLocation', 'secondary'),
+            sendKey: config.get<string>('sendKey', 'enter'),
+            followUpDelivery: config.get<string>('followUpDelivery', 'steer'),
             piAvatarUrl: piAvatar
                 ? this._avatarUrl(piAvatar)
                 : undefined,

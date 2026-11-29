@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Panel -->
+  <rect x="64" y="20" width="192" height="140" rx="6" stroke="#8b949e" stroke-width="1.5"/>
+  <path d="M80 33 H92 M83.5 33 V43 M88.5 33 V39 Q88.5 43 92 43" stroke="#3794ff" stroke-width="1.6"/>
+  <!-- Tool call awaiting a decision -->
+  <rect x="80" y="54" width="160" height="34" rx="4" stroke="#6e7681" stroke-width="1.5"/>
+  <line x1="92" y1="66" x2="150" y2="66" stroke="#6e7681" stroke-width="1.5"/>
+  <line x1="92" y1="77" x2="128" y2="77" stroke="#6e7681" stroke-width="1.5"/>
+  <!-- Approve / reject -->
+  <rect x="96" y="98" width="56" height="16" rx="3" stroke="#3794ff" stroke-width="1.6"/>
+  <path d="M104 106 L108 110 L114 101" stroke="#3794ff" stroke-width="1.8"/>
+  <rect x="168" y="98" width="56" height="16" rx="3" stroke="#f14c4c" stroke-width="1.6"/>
+  <path d="M192 102 L200 110 M200 102 L192 110" stroke="#f14c4c" stroke-width="1.8"/>
+  <!-- Diff -->
+  <rect x="80" y="124" width="160" height="22" rx="3" stroke="#8b949e" stroke-width="1.2"/>
+  <line x1="88" y1="131" x2="150" y2="131" stroke="#f14c4c" stroke-width="2"/>
+  <line x1="88" y1="139" x2="184" y2="139" stroke="#89d185" stroke-width="2"/>
+  <!-- Checkpoint stepper -->
+  <path d="M272 80 L266 86 L272 92" stroke="#8b949e" stroke-width="1.8"/>
+  <path d="M286 80 L292 86 L286 92" stroke="#8b949e" stroke-width="1.8"/>
+</svg>

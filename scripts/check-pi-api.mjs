@@ -185,6 +185,23 @@ if (pkgVersion !== 'unknown' && versionAtLeast(pkgVersion, '1.2.0')) {
     ['getActiveToolNames'].forEach((m) => checkProto('AgentSession', m));
 }
 
+// --- Version-gated APIs (Pi 1.4.0+): read-only tool hints in stateSync ---
+// getAllTools()[].annotations.readOnlyHint badges MCP tools in the webview;
+// feature-detected in src/pi/session.ts, so an older copy reports none.
+if (pkgVersion !== 'unknown' && versionAtLeast(pkgVersion, '1.4.0')) {
+    checkProto('AgentSession', 'getAllTools');
+}
+
+// --- Version-gated asset (Pi 1.5.2+): missing-cwd recovery ---
+// Resuming a session whose folder is gone throws MissingSessionCwdError from
+// dist/core/session-cwd.js. The class is not exported from the package index
+// (recognised structurally in src/pi/session-cwd.ts); `switchSession({
+// cwdOverride })` and `fork()` carry the Continue / Fork choices. The module
+// is the earliest signal that the behaviour exists in the installed copy.
+if (pkgVersion !== 'unknown' && versionAtLeast(pkgVersion, '1.5.2')) {
+    checkFile('dist/core/session-cwd.js');
+}
+
 // AgentSession instance methods cannot be checked without creating a live
 // session (needs a model); they are covered by `npm run typecheck` (SDK .d.ts)
 // and the unit tests, which build a real session. Its cache-warming and
