@@ -24,13 +24,20 @@ The implemented combination is:
 | [Continue](https://github.com/continuedev/continue) | VS Code client plus a separate IDE protocol/core and React GUI; supports chat/edit/autocomplete. Apache-2.0. The upstream repository is now read-only. | Not selected. Broader than the target, and its own server/core protocol conflicts with the requirement to retain Pi's native behavior. |
 | [Roo Code](https://github.com/RooCodeInc/Roo-Code) | Feature-rich Cline fork with modes, MCP, approvals, and a React webview. Apache-2.0. Archived on 2026-05-15. | Not selected because it is archived and also owns a complete non-Pi agent loop. |
 
-## Downloaded source snapshots
+## Source snapshots (consulted during the evaluation, no longer kept locally)
 
-- `.upstream/pi-vscode-extension` at commit `526df5ead8e0104ea5d176bb5e6fa25e6d75844a` (2026-05-07).
-- `.upstream/pithings-pi-vscode` at commit `8761b3ccf99bf5b7bc7e3631c508e1dd164b0e2c` (2026-04-24).
-- The previous local RPC prototype is preserved in `legacy-rpc-prototype/`.
+The evaluation read these snapshots; they were deleted from this machine on
+2026-11-29 to reclaim space. They are reproducible at the exact commits:
 
-These directories are research/reference material and are excluded from the VSIX.
+```bash
+git clone https://github.com/Zetaphor/pi-vscode-extension .upstream/pi-vscode-extension
+git -C .upstream/pi-vscode-extension checkout 526df5ead8e0104ea5d176bb5e6fa25e6d75844a   # 2026-05-07
+git clone https://github.com/pithings/pi-vscode .upstream/pithings-pi-vscode
+git -C .upstream/pithings-pi-vscode checkout 8761b3ccf99bf5b7bc7e3631c508e1dd164b0e2c   # 2026-04-24
+```
+
+The earlier local RPC prototype (`legacy-rpc-prototype/`) is gone as well.
+`.upstream/` is gitignored and excluded from the VSIX.
 
 ## Changes made to the selected base
 

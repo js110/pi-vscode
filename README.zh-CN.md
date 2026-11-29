@@ -135,7 +135,7 @@ npm run test:unit
 npm run test:integration
 ```
 
-`test:integration` 使用本机安装的 `code.cmd`，不会下载第二个 VS Code。它在 `.vscode-test-local/` 下启动隔离的本地扩展宿主，不改动用户日常的 VS Code 配置。
+`test:integration` 启动一个固定版本的 VS Code **1.100.0**（扩展支持的最旧版本，首次运行下载到 `.vscode-test/`），使用临时配置目录：不会碰你正在运行的 VS Code 窗口和日常配置。
 
 手动测试：按 `F5` 选择 **Run Extension**，或运行：
 

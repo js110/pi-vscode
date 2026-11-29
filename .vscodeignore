@@ -3,9 +3,9 @@
 .vscode-test-local/**
 .design-qa/**
 .upstream/**
-legacy-rpc-prototype/**
 .cache/**
 .tmp-ego/**
+.qwen/**
 src/**
 node_modules/**
 # …but the codemode worker's QuickJS VM is resolved relative to
@@ -19,17 +19,13 @@ tsconfig.json
 tsconfig.test.json
 tsconfig.webview.json
 esbuild.js
-TODO.md
 AGENTS.md
-prd/**
-docs/**
-ui/**
-scripts/**
-proposal.md
-ROADMAP.md
-ac.md
 CONTEXT.md
-package-lock.json
+RESEARCH.md
+design-qa.md
+skills-lock.json
+docs/**
+scripts/**
 out-test/**
 **/*.map
 *.vsix

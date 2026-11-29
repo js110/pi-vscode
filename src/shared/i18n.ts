@@ -222,26 +222,10 @@ const EN = {
 
     // Code block
     'code.copy': 'Copy',
-    'code.apply': 'Apply',
     'code.showMore': 'Show more',
     'code.showLess': 'Show less',
 
     // Apply preview card + host-side apply flow messages
-    'apply.title': 'Apply to {path}',
-    'apply.newFileBadge': 'New file',
-    'apply.confirm': 'Write',
-    'apply.cancel': 'Cancel',
-    'apply.applied': 'Applied to {path}.',
-    'apply.created': 'Created {path}.',
-    'apply.conflict': 'File was modified externally. Please preview again.',
-    'apply.expired': 'Preview expired. Please apply again.',
-    'apply.exists': 'File already exists. Please preview again.',
-    'apply.deleted': 'File was deleted since preview. Please preview again.',
-    'apply.dirty': 'File has unsaved editor changes. Save it and preview again.',
-    'apply.cancelled': 'Preview cancelled.',
-    'apply.writeError': 'Failed to write file: {message}',
-    'apply.noWorkspace': 'Open a workspace folder to apply code.',
-    'apply.pickTarget': 'Choose a target file for this code block',
 
     // Compaction prompt flow
     'compact.bannerTitle': 'Context is {n}% full',
@@ -748,25 +732,9 @@ const ZH: Record<TextKey, string> = {
     'sessions.deleteConfirm': '删除会话「{name}」？其文件将移至本地 .pi-session-trash 目录。',
 
     'code.copy': '复制',
-    'code.apply': '应用',
     'code.showMore': '展开',
     'code.showLess': '收起',
 
-    'apply.title': '应用到 {path}',
-    'apply.newFileBadge': '新文件',
-    'apply.confirm': '写入',
-    'apply.cancel': '取消',
-    'apply.applied': '已应用到 {path}。',
-    'apply.created': '已创建 {path}。',
-    'apply.conflict': '文件已被外部修改，请重新预览。',
-    'apply.expired': '预览已过期，请重新应用。',
-    'apply.exists': '文件已存在，请重新预览。',
-    'apply.deleted': '文件在预览后已被删除，请重新预览。',
-    'apply.dirty': '文件在编辑器中有未保存的修改，请先保存后重新预览。',
-    'apply.cancelled': '预览已取消。',
-    'apply.writeError': '写入文件失败：{message}',
-    'apply.noWorkspace': '请先打开工作区文件夹再应用代码。',
-    'apply.pickTarget': '选择此代码块要应用到的文件',
 
     'compact.bannerTitle': '上下文已使用 {n}%',
     'compact.bannerHint': '压缩将摘要较早的对话历史，并保留队列中未发送的消息。',

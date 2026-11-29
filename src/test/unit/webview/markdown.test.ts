@@ -33,7 +33,7 @@ describe('Markdown source blocks', () => {
         holder.innerHTML = renderMarkdown('```md\n' + source + '\n```');
         expect(holder.querySelector('.code-block-prose code')?.textContent).toBe(source);
         expect(holder.querySelector('.copy-btn')).not.toBeNull();
-        expect(holder.querySelector('.apply-btn')).not.toBeNull();
+        expect(holder.querySelector('.apply-btn')).toBeNull(); // code blocks offer Copy only
         expect(renderMarkdown('```markdown\ntext\n```')).toContain('code-block-prose');
         expect(renderMarkdown('```typescript\nconst a = 1;\n```')).not.toContain('code-block-prose');
         expect(renderMarkdown('```diff\n+line\n```')).not.toContain('code-block-prose');

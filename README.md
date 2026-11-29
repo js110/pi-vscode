@@ -135,7 +135,7 @@ npm run test:unit
 npm run test:integration
 ```
 
-`test:integration` uses the locally installed `code.cmd`; it does not download a second VS Code. It launches an isolated local Extension Host under `.vscode-test-local/` and leaves the user's normal VS Code profile untouched.
+`test:integration` launches a pinned VS Code **1.100.0** — the oldest version the extension supports — downloaded once into `.vscode-test/`, with a throwaway profile: your running VS Code windows and normal profile are never touched.
 
 For manual testing, press `F5` and choose **Run Extension**, or run:
 

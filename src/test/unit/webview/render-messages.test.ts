@@ -12,7 +12,6 @@ import {
     buildMessageTree,
     buildMessageFooter,
     buildToolApprovalCard,
-    buildApplyPreviewCard,
     buildChangedFilesSection,
     buildConfigBanner,
     applyMemoryBadge,
@@ -78,10 +77,10 @@ describe('renderMarkdown', () => {
         expect(html).toContain('<span class="hljs-number">1</span>');
     });
 
-    it('adds an apply button for known languages and omits it for plain text', () => {
+    it('code blocks offer Copy only — no whole-file "Apply" (the agent edits files itself, with diffs and checkpoints)', () => {
         const ts = renderMarkdown('```ts\nconst x = 1;\n```');
-        expect(ts).toContain('apply-btn');
-        expect(ts).toContain('data-apply-lang="ts"');
+        expect(ts).not.toContain('apply-btn');
+        expect(ts).toContain('copy-btn');
         const plain = renderMarkdown('```\njust text\n```');
         expect(plain).not.toContain('apply-btn');
         expect(plain).toContain('just text');
@@ -455,26 +454,6 @@ describe('buildToolApprovalCard', () => {
     });
 });
 
-describe('buildApplyPreviewCard', () => {
-    it('builds a preview card with stats and confirm/cancel actions', () => {
-        const node = buildApplyPreviewCard({
-            previewId: 'p1',
-            targetPath: 'src/b.ts',
-            isNew: true,
-            addedLines: 3,
-            removedLines: 1,
-            diff: '@@ -1 +1,3 @@\n+a\n+b\n-c',
-            code: 'a\nb\n',
-        });
-        expect(node.id).toBe('apply-preview-p1');
-        expect(node.className).toContain('apply-preview-card');
-        expect(node.querySelector('.diff-new-badge')).not.toBeNull();
-        expect(node.querySelector('.diff-stat-add')?.textContent).toBe('+3');
-        expect(node.querySelector('.diff-stat-del')?.textContent).toBe('-1');
-        expect(node.querySelector('.apply-confirm')?.getAttribute('data-previewid')).toBe('p1');
-        expect(node.querySelector('.apply-cancel')).not.toBeNull();
-    });
-});
 
 describe('buildChangedFilesSection', () => {
     const changes = [

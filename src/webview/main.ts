@@ -1,4 +1,4 @@
-import type { ClientMessage, ServerMessage, SerializedAgentState, FileChangeInfo, TabInfo, ToolCallPendingInfo, SkillInfo, CommandInfo, PiConfigSnapshot, ApprovalScope, ApplyPreviewInfo, MentionSymbolItem, SessionOccupancy, SelectionContextInfo, CacheWarmingStatusInfo, CacheWarmingDecisionInfo, QueuedMessage, CheckpointNavInfo, UiCommand } from '../shared/protocol';;
+import type { ClientMessage, ServerMessage, SerializedAgentState, FileChangeInfo, TabInfo, ToolCallPendingInfo, SkillInfo, CommandInfo, PiConfigSnapshot, ApprovalScope, MentionSymbolItem, SessionOccupancy, SelectionContextInfo, CacheWarmingStatusInfo, CacheWarmingDecisionInfo, QueuedMessage, CheckpointNavInfo, UiCommand } from '../shared/protocol';;
 import { buildOccupancyBannerHtml } from './render/occupancy';
 import { buildSessionTreePanel, buildExtensionDialog } from './render/native-panels';
 import { buildToolOutput, formatDuration, buildWelcomeStarters, type WelcomeStarters } from './render/messages';
@@ -19,7 +19,7 @@ import { showToast } from './toast';
 import { ClipboardBridge } from './clipboard';
 import { transcriptSelectionText, rememberLiveTranscriptSelection, copyTargetText, clearTranscriptMark, installTranscriptMarkGuard } from './transcript-mark';
 import { buildTranscriptClipboardHtml } from './transcript-clipboard';
-import { buildDiffCard, buildToolCardHeader, buildMessageTree, buildToolApprovalCard, buildApplyPreviewCard, buildChangedFilesSection, buildConfigBanner, applyMemoryBadge, buildReadOnlyBadgeHtml, resetCodeBlockIds, buildModelItem, buildStreamingSkeleton, updateStreamingThinking, reconcileStreamingText, prepareMarkdown, setAvatarImages } from './render/messages';
+import { buildDiffCard, buildToolCardHeader, buildMessageTree, buildToolApprovalCard, buildChangedFilesSection, buildConfigBanner, applyMemoryBadge, buildReadOnlyBadgeHtml, resetCodeBlockIds, buildModelItem, buildStreamingSkeleton, updateStreamingThinking, reconcileStreamingText, prepareMarkdown, setAvatarImages } from './render/messages';
 
 declare function acquireVsCodeApi(): {
     postMessage(message: ClientMessage): void;
@@ -70,7 +70,6 @@ const state: {
     config?: PiConfigSnapshot;
     approvalTraces: Map<string, ApprovalScope>;
     pendingApprovals: ToolCallPendingInfo[];
-    applyPreviews: ApplyPreviewInfo[];
     compactionPrompt: number | null;
     compactionBusy: boolean;
     pendingImages: string[];
@@ -113,7 +112,6 @@ const state: {
     queuedMessages: [],
     approvalTraces: new Map<string, ApprovalScope>(),
     pendingApprovals: [],
-    applyPreviews: [],
     compactionPrompt: null,
     compactionBusy: false,
     pendingImages: [],
@@ -597,28 +595,10 @@ function handleMessage(msg: ServerMessage): void {
             for (const pending of state.pendingApprovals) {
                 renderToolApprovalCard(pending);
             }
-            for (const preview of state.applyPreviews) {
-                renderApplyPreviewCard(preview);
-            }
             if (state.isStreaming) {
                 ensurePreparingPlaceholder();
             }
             renderStreamingContent();
-            break;
-        }
-        case 'applyPreviewResult':
-            if (msg.tabId === state.activeTabId) renderApplyPreviewCard(msg.preview);
-            else vscode.postMessage({ type: 'applyCancel', previewId: msg.preview.previewId });
-            break;
-        case 'applyResult': {
-            removeApplyPreviewCard(msg.previewId);
-            if (msg.message) {
-                if (msg.ok) {
-                    showNotice(msg.message);
-                } else {
-                    showError(msg.message);
-                }
-            }
             break;
         }
         case 'compactionResult':
@@ -869,7 +849,6 @@ function applyStateSync(s: SerializedAgentState): void {
         treeOpen = false;
         treeEntries = [];
         state.pendingApprovals = [];
-        state.applyPreviews = [];
         state.compactionBusy = false;
         state.pendingImages = [];
         state.pendingAttachments = [];
@@ -2494,40 +2473,6 @@ function bindApprovalButtons(): void {
             removeToolApprovalCard(toolCallId);
         });
     });
-}
-
-// ── Apply preview cards (code block → file) ──
-
-function renderApplyPreviewCard(preview: ApplyPreviewInfo): void {
-    const container = document.getElementById('streaming-message');
-    if (!container) return;
-
-    removePreparingPlaceholder();
-
-    if (document.getElementById(`apply-preview-${preview.previewId}`)) return;
-    if (!state.applyPreviews.some(p => p.previewId === preview.previewId)) {
-        state.applyPreviews.push(preview);
-    }
-
-    const card = buildApplyPreviewCard(preview);
-
-    container.appendChild(card);
-
-    card.querySelector('.apply-confirm')?.addEventListener('click', () => {
-        vscode.postMessage({ type: 'applyConfirm', previewId: preview.previewId });
-        removeApplyPreviewCard(preview.previewId);
-    });
-    card.querySelector('.apply-cancel')?.addEventListener('click', () => {
-        vscode.postMessage({ type: 'applyCancel', previewId: preview.previewId });
-        removeApplyPreviewCard(preview.previewId);
-    });
-
-    scrollToBottom();
-}
-
-function removeApplyPreviewCard(previewId: string): void {
-    document.getElementById(`apply-preview-${previewId}`)?.remove();
-    state.applyPreviews = state.applyPreviews.filter(p => p.previewId !== previewId);
 }
 
 function showNotice(message: string): void {
@@ -4194,29 +4139,7 @@ function bindMessageCopyButtons(): void {
     });
 }
 
-const APPLY_DEBOUNCE_MS = 5000;
-
 function bindCodeBlockActions(root: ParentNode = document): void {
-    root.querySelectorAll('.apply-btn:not([data-bound])').forEach((btn) => {
-        btn.setAttribute('data-bound', '1');
-        btn.addEventListener('click', () => {
-            const el0 = btn as HTMLElement;
-            const id = el0.dataset.applyId;
-            if (!id) return;
-            const codeEl = document.getElementById(id);
-            if (!codeEl) return;
-            // 5s debounce: silently ignore repeated clicks (PRD 11.2).
-            if (el0.hasAttribute('disabled')) return;
-            el0.setAttribute('disabled', '');
-            setTimeout(() => { el0.removeAttribute('disabled'); }, APPLY_DEBOUNCE_MS);
-            vscode.postMessage({
-                type: 'applyPreview',
-                code: codeEl.textContent ?? '',
-                lang: el0.dataset.applyLang ?? '',
-            });
-        });
-    });
-
     root.querySelectorAll('.code-block-toggle:not([data-bound])').forEach((btn) => {
         btn.setAttribute('data-bound', '1');
         btn.addEventListener('click', () => {

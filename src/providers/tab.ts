@@ -4,7 +4,6 @@ import { ensureConfigDiscovered, refreshPiConfig } from '../pi/config';
 import { ApprovalMemory, type GlobalRuleStore } from '../pi/approval-memory';
 import type {
     ApprovalScope,
-    ApplyPreviewInfo,
     ClientMessage,
     DropResolveResult,
     MentionSymbolItem,
@@ -100,11 +99,8 @@ export interface UIAdapter {
     chooseOption?<T extends string>(message: string, options: Array<{ label: string; value: T | undefined }>): Promise<T | undefined>;
 }
 
-/** Agent lifecycle capabilities: apply flow, compaction, export, notify. */
+/** Agent lifecycle capabilities: compaction, export, notify. */
 export interface AgentCapabilities {
-    applyPreview(code: string, lang: string, tabId: string): Promise<ApplyPreviewInfo | null>;
-    applyConfirm(previewId: string): Promise<{ ok: boolean; message?: string }>;
-    applyCancel(previewId: string): void;
     getCompactionThreshold(): number;
     /** Save `content` to disk under `suggestedName` (user picks the location). */
     exportSession?(content: string, suggestedName: string): Promise<void>;
@@ -1494,37 +1490,6 @@ export class TabManager {
                 this._adapters.transport.post({ type: 'configState', config });
                 break;
             }
-            case 'applyPreview': {
-                try {
-                    const preview = await this._adapters.agent.applyPreview(msg.code, msg.lang, tab.id);
-                    if (preview && this._activeTabId === tab.id && this._tabs.get(tab.id) === tab) {
-                        this._adapters.transport.post({ type: 'applyPreviewResult', tabId: tab.id, preview });
-                    } else if (preview) {
-                        this._adapters.agent.applyCancel(preview.previewId);
-                    }
-                } catch (err: unknown) {
-                    this._adapters.transport.post({
-                        type: 'applyResult',
-                        previewId: '',
-                        ok: false,
-                        message: humanizeErrorMessage(err) ?? t('apply.cancelled'),
-                    });
-                }
-                break;
-            }
-            case 'applyConfirm': {
-                const result = await this._adapters.agent.applyConfirm(msg.previewId);
-                this._adapters.transport.post({
-                    type: 'applyResult',
-                    previewId: msg.previewId,
-                    ok: result.ok,
-                    message: result.message,
-                });
-                break;
-            }
-            case 'applyCancel':
-                this._adapters.agent.applyCancel(msg.previewId);
-                break;
             case 'compactionAccept': {
                 // The banner stays clickable during a live turn, but compacting
                 // mid-stream rewrites the history the run is appending to.

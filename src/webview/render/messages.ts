@@ -14,7 +14,7 @@
 // changed tail; that cache is the only module state here (alongside the
 // markdown renderer's block-id counter), and it is keyed by element so it
 // disappears with the node.
-import type { FileChangeInfo, ApprovalScope, ToolCallPendingInfo, ApplyPreviewInfo, PiConfigSnapshot, CheckpointNavInfo } from '../../shared/protocol';
+import type { FileChangeInfo, ApprovalScope, ToolCallPendingInfo, PiConfigSnapshot, CheckpointNavInfo } from '../../shared/protocol';
 import { parseUnifiedHunks } from '../../shared/unified-hunks';
 import { t } from '../../shared/i18n';
 import { isDangerousTool, renderCommandWithDanger, shellCommandOf } from '../../shared/tool-safety';
@@ -280,7 +280,7 @@ export function buildThinkingBlock(text: string, active: boolean, durationSec?: 
     return details;
 }
 
-/** `+N / -M` stat pills shared by the diff and apply-preview cards. */
+/** `+N / -M` stat pills of a diff card. */
 function diffStatsHtml(addedLines: number, removedLines: number): string {
     if (addedLines <= 0 && removedLines <= 0) return '';
     const add = addedLines > 0 ? `<span class="diff-stat-add">+${addedLines}</span>` : '';
@@ -934,33 +934,6 @@ export function buildToolApprovalCard(pending: ToolCallPendingInfo, options: { r
     `;
     card.appendChild(actions);
 
-    return card;
-}
-
-// ── Apply preview cards (code block → file) ──
-
-export function buildApplyPreviewCard(preview: ApplyPreviewInfo): HTMLElement {
-    const fileName = preview.targetPath.split(/[\\/]/).pop() ?? preview.targetPath;
-    const dirPath = preview.targetPath.split(/[\\/]/).slice(0, -1).join('/');
-
-    const statsHtml = diffStatsHtml(preview.addedLines, preview.removedLines);
-
-    const card = el('div', 'tool-approval-card apply-preview-card');
-    card.id = `apply-preview-${preview.previewId}`;
-    card.innerHTML = `
-        <div class="tool-header">
-            <span class="tool-icon">${preview.isNew ? '&#10010;' : '&#9998;'}</span>
-            <span class="tool-name">${escHtml(t('apply.title', { path: fileName }))}</span>
-            ${dirPath ? `<span class="diff-file-dir">${escHtml(dirPath)}</span>` : ''}
-            ${statsHtml}
-            ${preview.isNew ? `<span class="diff-new-badge">${escHtml(t('apply.newFileBadge'))}</span>` : ''}
-        </div>
-        <div class="diff-view apply-diff-view">${preview.diff ? renderDiffLines(preview.diff) : ''}</div>
-        <div class="approval-actions">
-            <button class="approval-btn approve apply-confirm" data-previewid="${escAttr(preview.previewId)}">${escHtml(t('apply.confirm'))}</button>
-            <button class="approval-btn reject apply-cancel" data-previewid="${escAttr(preview.previewId)}">${escHtml(t('apply.cancel'))}</button>
-        </div>
-    `;
     return card;
 }
 

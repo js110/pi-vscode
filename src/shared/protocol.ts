@@ -83,17 +83,6 @@ export type ApprovalScope = 'session' | 'global';
 
 export type Lang = 'en' | 'zh';
 
-/** Diff preview for applying a chat code block to a file (PRD C3). */
-export interface ApplyPreviewInfo {
-    previewId: string;
-    targetPath: string;
-    isNew: boolean;
-    diff: string;
-    addedLines: number;
-    removedLines: number;
-    code: string;
-}
-
 export interface ApprovalRuleInfo {
     tool: string;
     createdAt: number;
@@ -355,9 +344,6 @@ export type ClientMessage =
     | { type: 'removeQueuedMessage'; index: number }
     | { type: 'cancelQueue' }
     | { type: 'refreshConfig' }
-    | { type: 'applyPreview'; code: string; lang: string }
-    | { type: 'applyConfirm'; previewId: string }
-    | { type: 'applyCancel'; previewId: string }
     | { type: 'compactionAccept' }
     | { type: 'compactionDismiss' }
     | { type: 'mentionQuery'; query: string; requestId: number }
@@ -448,8 +434,6 @@ export type ServerMessage =
     | { type: 'skinChanged'; skin: string; customSkinUrl?: string; customSkinOpacity?: number }
     /** An avatar (re)uploaded or cleared; swap the CSS variables live. */
     | { type: 'avatarChanged'; piAvatarUrl?: string; userAvatarUrl?: string }
-    | { type: 'applyPreviewResult'; tabId: string; preview: ApplyPreviewInfo }
-    | { type: 'applyResult'; previewId: string; ok: boolean; message?: string }
     | { type: 'compactionResult'; ok: boolean; message?: string; benign?: boolean }
     | { type: 'mentionResults'; requestId: number; files: string[]; symbols: MentionSymbolItem[] }
     | { type: 'dropResolved'; requestId: number; results: DropResolveResult[] }

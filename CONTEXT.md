@@ -38,7 +38,7 @@ the model sharpens.
   document placement, event binding, `state` access, or side effects; main.ts
   assembles the context and owns those effects. It covers markdown rendering,
   message trees (including rollback dimming and the redo anchor), settled and
-  live tool cards, approval and apply-preview cards, the changed-files section,
+  live tool cards, approval cards, the changed-files section,
   and the config banner. The streaming region is the deliberate exception: its
   reconcilers mutate an already-mounted node in place (per-element WeakMap block
   cache) instead of rebuilding, so streaming frames stay cheap.

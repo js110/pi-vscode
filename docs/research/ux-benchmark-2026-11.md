@@ -402,6 +402,15 @@ Cline 系（Roo / Kilo / Blackbox）、Continue、Claude Code、Codex、Copilot 
 说明：在 1.100 上宿主仍会打印一行 `View container 'pi-agent' does not exist…`——那是 VS Code 在注册副侧栏视图时的固定提示，激活后该视图被 `when` 隐藏，用户看到的是活动栏里的 Pi（已由 CDP 验证）。宿主日志里的 `dispatch failed: TypeError … reading 'bind'` 来自会话初始化路径（`src/pi/session.ts`，属 SDK 1.7 适配 WIP，且仅在无可用模型的隔离配置下出现），本次未改动。
 
 
+### 后续调整（2026-11-29）
+
+- **移除代码块的「Apply」**：它的实际行为是「按代码块语言在工作区找同后缀文件 → 选择 → 用代码块**整个替换**该文件」，
+  在一个自己会改文件（带原生 diff、逐文件撤销、检查点）的 Agent 面板里既多余又易误操作。代码块只保留 Copy；
+  diff 卡上对 Agent 改动按块应用的「应用所选」是另一回事，保留。随之删除 ApplyManager、预览卡片、相关协议消息与文案。
+- **清理**：删除竞品 vsix 与解包产物（4.4 GB）、`.upstream/` 上游快照（可按 RESEARCH.md 的提交号重新拉取）、
+  旧的 `.design-qa/` 与 `design-qa.md`、过时的 `.vscode-test-local/` 测试配置；`.vscodeignore` 去掉失效条目，
+  并把一直被误打进 VSIX 的 `RESEARCH.md`、`skills-lock.json` 排除。
+
 ### 有意没做的
 
 - TODO 注释上方的 CodeLens、让 Agent 在代码行上留评论、notebook cell 入口、完成提示音（需要音频素材）：价值/风险比不如上面这些，留给下一轮。
@@ -410,11 +419,10 @@ Cline 系（Roo / Kilo / Blackbox）、Continue、Claude Code、Codex、Copilot 
 
 ---
 
-## 本地资料（`.cache/`，已 gitignore，可随时删）
-
-- `.cache/market-research/vsix/`：16 个 vsix（1.17 GB）
-- `.cache/market-research/unpacked/`：解包产物（~4.3 GB）
-- `.cache/market-research/query.py` / `dl.py` / `analyze_pkg.py` / `pkg-summary.json`：榜单查询、下载、package.json 对标脚本与结果
+## 本地资料（`.cache/`，已 gitignore）
+
+- `.cache/market-research/`（16 个 vsix 与解包产物，共 4.4 GB）：**已于 2026-11-29 删除**，结论都在本文里；需要复现可按第 1 节的榜单重新下载。
 - `.cache/ui-audit/audit.cjs`：渲染 + 度量脚本（`NODE_PATH="$(npm root -g)" node .cache/ui-audit/audit.cjs --shots`）
 - `.cache/ui-audit/report.json`：全部度量数据
-- `.cache/ui-audit/shots/*.png`：21 张截图（7 状态 × 3 宽度，暗色主题）
+- `.cache/ui-audit/shots/*.png`：截图（8 状态 × 3 宽度 × 明暗主题，以及 walkthrough 插图预览）
+- `.cache/ui-audit/e2e-cdp.cjs`：在真实 VS Code（1.100 或 `PI_E2E_VSCODE=<Code.exe>`）里跑端到端探针并用 CDP 读工作台 DOM（视图位置、标题栏按钮、输入框焦点）

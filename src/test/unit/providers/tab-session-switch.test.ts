@@ -90,9 +90,6 @@ function makeAdapters() {
             writeClipboard: vi.fn(async () => {}),
         },
         agent: {
-            applyPreview: vi.fn(),
-            applyConfirm: vi.fn(),
-            applyCancel: vi.fn(),
             getCompactionThreshold: vi.fn(() => 80),
             exportSession: vi.fn(),
             autoNameSession: vi.fn(async () => undefined),

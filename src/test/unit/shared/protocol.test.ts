@@ -101,38 +101,17 @@ describe('Protocol types', () => {
         }
     });
 
-    it('apply preview/confirm messages serialize correctly', () => {
+    it('hunk apply messages serialize correctly', () => {
         const clientMessages: ClientMessage[] = [
-            { type: 'applyPreview', code: 'const a = 1;', lang: 'ts' },
-            { type: 'applyConfirm', previewId: 'ap-1' },
-            { type: 'applyCancel', previewId: 'ap-1' },
+            { type: 'applyHunks', filePath: '/w/src/a.ts', toolCallId: 'tc-1', hunkIndices: [0, 2] },
         ];
         for (const msg of clientMessages) {
             const roundTripped = JSON.parse(JSON.stringify(msg)) as ClientMessage;
             expect(roundTripped.type).toBe(msg.type);
         }
-
-        const preview: ServerMessage = {
-            type: 'applyPreviewResult',
-            tabId: 't1',
-            preview: {
-                previewId: 'ap-1',
-                targetPath: '/w/src/a.ts',
-                isNew: false,
-                diff: '-old\n+new',
-                addedLines: 1,
-                removedLines: 1,
-                code: 'new',
-            },
-        };
-        const roundTripped = JSON.parse(JSON.stringify(preview)) as ServerMessage;
-        expect(roundTripped.type).toBe('applyPreviewResult');
-        if (roundTripped.type === 'applyPreviewResult') {
-            expect(roundTripped.preview.targetPath).toBe('/w/src/a.ts');
-            expect(roundTripped.preview.isNew).toBe(false);
-        }
-
-        const result: ServerMessage = { type: 'applyResult', previewId: 'ap-1', ok: true };
-        expect(JSON.parse(JSON.stringify(result)).ok).toBe(true);
+        const result: ServerMessage = { type: 'hunksApplied', toolCallId: 'tc-1', ok: true, message: 'applied' };
+        const roundTripped = JSON.parse(JSON.stringify(result)) as ServerMessage;
+        expect(roundTripped.type).toBe('hunksApplied');
+        if (roundTripped.type === 'hunksApplied') expect(roundTripped.ok).toBe(true);
     });
 });

@@ -10,7 +10,6 @@ import { extractAssistantText } from './utils/assistant-text';
 
 import { DiffManager, DiffContentProvider } from './providers/diff';
 import { CheckpointManager } from './providers/checkpoint';
-import { ApplyManager } from './providers/apply';
 import { InlineChatManager } from './providers/inline-chat';
 import { SelectionContextTracker } from './providers/selection-context';
 import { CommitMessageManager, type CommitGitApi } from './providers/commit-message';
@@ -282,10 +281,6 @@ export async function activate(context: vscode.ExtensionContext) {
         // Shared i18n dictionary drives host-side strings too (apply flow).
         setLang(resolveDisplayLang());
 
-        const applyManager = new ApplyManager((tabId, filePath, content) => {
-            tabManagerRef?.recordFileSnapshot(tabId, filePath, content);
-        });
-
         const transport = {
             post: (msg: ServerMessage) => providerRef?.post(msg),
             setContext: (key: string, value: unknown) => { void vscode.commands.executeCommand('setContext', key, value); },
@@ -384,9 +379,6 @@ export async function activate(context: vscode.ExtensionContext) {
         };
 
         const agent = {
-            applyPreview: (code: string, lang: string, tabId: string) => applyManager.buildPreview(code, lang, tabId),
-            applyConfirm: (previewId: string) => applyManager.confirm(previewId),
-            applyCancel: (previewId: string) => applyManager.cancel(previewId),
             getCompactionThreshold: () => {
                 const raw = Number(
                     vscode.workspace

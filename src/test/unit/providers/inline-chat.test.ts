@@ -149,12 +149,6 @@ function makeAdapters(overrides: { transport?: Partial<TransportAdapter>; worksp
             ...overrides.ui,
         },
         agent: {
-            applyPreview: vi.fn(async () => ({
-                previewId: 'ap-1', targetPath: '/work/a.ts', isNew: false,
-                diff: '+code', addedLines: 1, removedLines: 0, code: 'code',
-            })),
-            applyConfirm: vi.fn(async () => ({ ok: true })),
-            applyCancel: vi.fn(),
             getCompactionThreshold: vi.fn(() => 80),
             ...overrides.agent,
         },
